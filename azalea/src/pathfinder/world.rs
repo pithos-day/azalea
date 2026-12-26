@@ -650,6 +650,11 @@ pub fn is_block_state_passable(block_state: BlockState) -> bool {
         return false;
     }
 
+    if registry_block == BlockKind::Cobweb {
+        // we can't jump while touching a cobweb, so cut it instead
+        return false;
+    }
+
     if registry_block == BlockKind::SweetBerryBush {
         // these hurt us
         return false;

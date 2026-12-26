@@ -303,6 +303,32 @@ fn test_mine_through_non_colliding_block() {
     assert_simulation_reaches(&mut simulation, 200, BlockPos::new(0, 70, 0));
 }
 
+#[test]
+fn test_ascend_through_cobweb() {
+    let mut partial_chunks = PartialChunkStorage::default();
+
+    let mut simulation = setup_simulation_world(
+        &mut partial_chunks,
+        BlockPos::new(1, 71, 1),
+        &[BlockPos::new(1, 70, 1), BlockPos::new(1, 71, 2)],
+        &[
+            (BlockPos::new(1, 72, 2), BlockKind::Cobweb.into()),
+            (BlockPos::new(1, 73, 2), BlockKind::Cobweb.into()),
+        ],
+    );
+
+    simulation.app.world_mut().write_message(GotoEvent {
+        entity: simulation.entity,
+        goal: Arc::new(BlockPosGoal(BlockPos::new(1, 72, 2))),
+        opts: PathfinderOpts::new()
+            .min_timeout(PathfinderTimeout::Nodes(10_000))
+            .max_timeout(PathfinderTimeout::Nodes(10_000)),
+    });
+
+    // cutting a cobweb by hand takes 400 ticks
+    assert_simulation_reaches(&mut simulation, 1000, BlockPos::new(1, 72, 2));
+}
+
 /// Walk from z=0 to z=6 on a floor made of the given block.
 fn walk_on_floor(floor: BlockKind, on_floor: BlockKind) {
     let mut partial_chunks = PartialChunkStorage::default();
