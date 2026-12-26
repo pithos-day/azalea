@@ -1,6 +1,9 @@
 use std::f32::consts::SQRT_2;
 
-use azalea_block::{BlockState, properties};
+use azalea_block::{
+    BlockState,
+    properties::{self, StairShape},
+};
 use azalea_client::{SprintDirection, WalkDirection};
 use azalea_core::{
     direction::CardinalDirection,
@@ -198,14 +201,20 @@ fn execute_ascend_move(mut ctx: ExecuteCtx) {
     let block_below_target = ctx.get_block_state(target.down(1));
     if let Some(stair_facing) = validate_stair_and_get_facing(block_below_target) {
         let expected_stair_facing = match (x_axis, z_axis) {
-            (0, 1) => Some(properties::FacingCardinal::North),
+            (0, 1) => Some(properties::FacingCardinal::South),
             (1, 0) => Some(properties::FacingCardinal::East),
-            (0, -1) => Some(properties::FacingCardinal::South),
+            (0, -1) => Some(properties::FacingCardinal::North),
             (-1, 0) => Some(properties::FacingCardinal::West),
             _ => None,
         };
+        // the near side of an inner corner is partly a full-height wall
+        let is_inner_corner = matches!(
+            block_below_target.property::<StairShape>(),
+            Some(StairShape::InnerLeft | StairShape::InnerRight)
+        );
         if let Some(expected_stair_facing) = expected_stair_facing
             && stair_facing == expected_stair_facing
+            && !is_inner_corner
         {
             return;
         }

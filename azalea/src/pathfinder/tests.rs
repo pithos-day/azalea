@@ -5,7 +5,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azalea_block::BlockState;
+use azalea_block::{
+    BlockState,
+    blocks::StoneStairs,
+    properties::{FacingCardinal, StairShape, TopBottom},
+};
 use azalea_core::position::{BlockPos, ChunkPos};
 use azalea_registry::builtin::BlockKind;
 use azalea_world::{Chunk, ChunkStorage, PartialChunkStorage};
@@ -297,4 +301,97 @@ fn test_mine_through_non_colliding_block() {
     });
 
     assert_simulation_reaches(&mut simulation, 200, BlockPos::new(0, 70, 0));
+}
+
+/// Walk from z=0 to z=6 on a floor made of the given block.
+fn walk_on_floor(floor: BlockKind, on_floor: BlockKind) {
+    let mut partial_chunks = PartialChunkStorage::default();
+    let mut blocks = Vec::new();
+    for z in 0..=6 {
+        for x in 0..=2 {
+            blocks.push((BlockPos::new(x, 70, z), floor.into()));
+            blocks.push((BlockPos::new(x, 71, z), on_floor.into()));
+        }
+    }
+    let start = BlockPos::new(1, 71, 0);
+    let end = BlockPos::new(1, 71, 6);
+    let mut simulation = setup_simulation_world(&mut partial_chunks, start, &[], &blocks);
+    simulation.app.world_mut().write_message(GotoEvent {
+        entity: simulation.entity,
+        goal: Arc::new(BlockPosGoal(end)),
+        opts: PathfinderOpts::new()
+            .allow_mining(false)
+            .min_timeout(PathfinderTimeout::Nodes(10_000))
+            .max_timeout(PathfinderTimeout::Nodes(10_000)),
+    });
+    wait_until_bot_starts_moving(&mut simulation);
+    for _ in 0..100 {
+        simulation.tick();
+    }
+    assert_eq!(
+        super::player_pos_to_block_pos(simulation.position()),
+        end,
+        "{floor:?} {on_floor:?}"
+    );
+}
+
+#[test]
+fn test_walk_on_mud_and_soul_sand() {
+    walk_on_floor(BlockKind::Mud, BlockKind::Air);
+    walk_on_floor(BlockKind::SoulSand, BlockKind::Air);
+}
+
+#[test]
+fn test_walk_on_carpets() {
+    walk_on_floor(BlockKind::Stone, BlockKind::WhiteCarpet);
+    walk_on_floor(BlockKind::Stone, BlockKind::MossCarpet);
+}
+
+#[test]
+fn test_ascend_onto_stairs() {
+    for (facing, shape) in [
+        (FacingCardinal::North, StairShape::Straight),
+        (FacingCardinal::East, StairShape::Straight),
+        (FacingCardinal::South, StairShape::Straight),
+        (FacingCardinal::West, StairShape::Straight),
+        (FacingCardinal::North, StairShape::InnerLeft),
+        (FacingCardinal::East, StairShape::InnerLeft),
+        (FacingCardinal::South, StairShape::InnerRight),
+        (FacingCardinal::West, StairShape::InnerRight),
+    ] {
+        for (dx, dz) in [(0, 1), (1, 0), (0, -1), (-1, 0)] {
+            let stair = StoneStairs {
+                facing,
+                half: TopBottom::Bottom,
+                shape,
+                waterlogged: false,
+            };
+            let start = BlockPos::new(8, 71, 8);
+            let end = start + BlockPos::new(dx * 2, 1, dz * 2);
+            let mut partial_chunks = PartialChunkStorage::default();
+            let mut simulation = setup_simulation_world(
+                &mut partial_chunks,
+                start,
+                &[start.down(1), end.down(1)],
+                &[(start + BlockPos::new(dx, 0, dz), stair.into())],
+            );
+            simulation.app.world_mut().write_message(GotoEvent {
+                entity: simulation.entity,
+                goal: Arc::new(BlockPosGoal(end)),
+                opts: PathfinderOpts::new()
+                    .allow_mining(false)
+                    .min_timeout(PathfinderTimeout::Nodes(10_000))
+                    .max_timeout(PathfinderTimeout::Nodes(10_000)),
+            });
+            wait_until_bot_starts_moving(&mut simulation);
+            for _ in 0..60 {
+                simulation.tick();
+            }
+            assert_eq!(
+                BlockPos::from(simulation.position()),
+                end,
+                "{facing:?} {shape:?} {dx} {dz}"
+            );
+        }
+    }
 }

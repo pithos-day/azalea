@@ -619,7 +619,7 @@ pub fn is_block_state_passable(block_state: BlockState) -> bool {
         return true;
     }
     if !block_state.is_collision_shape_empty() {
-        return false;
+        return is_carpet(block_state);
     }
     let registry_block = BlockKind::from(block_state);
     if registry_block == BlockKind::Water {
@@ -658,6 +658,16 @@ pub fn is_block_state_passable(block_state: BlockState) -> bool {
     true
 }
 
+/// Whether this block is thin enough that walking onto it is the same as
+/// walking on the block below it.
+fn is_carpet(block_state: BlockState) -> bool {
+    /// The height of a carpet.
+    const HEIGHT: f64 = 1. / 16.;
+
+    let bounds = block_state.base_collision_shape().bounds();
+    bounds.min.y == 0. && bounds.max.y <= HEIGHT
+}
+
 /// Whether this block has a solid hitbox at the top (i.e. we can stand on it
 /// and do parkour from it).
 #[inline]
@@ -687,7 +697,10 @@ pub fn is_block_state_solid(block_state: BlockState) -> bool {
 
     let block = BlockKind::from(block_state);
     // solid enough
-    if matches!(block, BlockKind::DirtPath | BlockKind::Farmland) {
+    if matches!(
+        block,
+        BlockKind::DirtPath | BlockKind::Farmland | BlockKind::Mud | BlockKind::SoulSand
+    ) {
         return true;
     }
 
