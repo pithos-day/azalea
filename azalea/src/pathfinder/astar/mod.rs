@@ -146,8 +146,12 @@ where
             }
         }
 
-        // check for timeout every ~10ms
-        if num_nodes.is_multiple_of(10_000) {
+        // the node limits are exact, so that a small limit is enough to keep a
+        // synchronous search short. looking at the clock is slower, so only do
+        // it every ~10ms
+        let is_over_node_limit =
+            matches!(min_timeout, PathfinderTimeout::Nodes(max_nodes) if num_nodes >= max_nodes);
+        if is_over_node_limit || num_nodes.is_multiple_of(10_000) {
             let min_timeout_reached = match min_timeout {
                 PathfinderTimeout::Time(max_duration) => start_time.elapsed() >= max_duration,
                 PathfinderTimeout::Nodes(max_nodes) => num_nodes >= max_nodes,
@@ -320,5 +324,36 @@ impl Default for PathfinderTimeout {
 impl From<Duration> for PathfinderTimeout {
     fn from(duration: Duration) -> Self {
         Self::Time(duration)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn test_node_limit_is_exact() {
+        let searched = Cell::new(0);
+        let path = a_star(
+            0_i32,
+            |_| 1.,
+            |node| {
+                searched.set(searched.get() + 1);
+                vec![Edge {
+                    movement: Movement {
+                        target: node + 1,
+                        data: (),
+                    },
+                    cost: 1.,
+                }]
+            },
+            |_| false,
+            PathfinderTimeout::Nodes(2_000),
+            PathfinderTimeout::Nodes(2_000),
+        );
+        assert!(path.is_partial);
+        assert!(searched.get() <= 2_100, "searched {} nodes", searched.get());
     }
 }

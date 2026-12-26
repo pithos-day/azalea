@@ -174,8 +174,8 @@ pub fn patch_path(
         mining_cache,
         custom_state,
         opts: PathfinderOpts {
-            min_timeout: PathfinderTimeout::Nodes(10_000),
-            max_timeout: PathfinderTimeout::Nodes(10_000),
+            min_timeout: PathfinderTimeout::Nodes(2_000),
+            max_timeout: PathfinderTimeout::Nodes(2_000),
             ..opts
         },
     });
