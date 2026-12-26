@@ -646,21 +646,24 @@ impl Menu {
             return;
         };
         let target_slot = self.slot(target_slot_index).unwrap();
-        if let ItemStack::Present(target_item) = target_slot {
-            // the target slot is empty, so we can just move the item there
-            if self.may_place(target_slot_index, item)
-                && target_item.is_same_item_and_components(item)
-            {
-                let slot_item_limit = self.max_stack_size(target_slot_index);
-                let new_target_slot_data = item.split(i32::min(slot_item_limit, item.count) as u32);
+        if let ItemStack::Present(target_item) = target_slot
+            && self.may_place(target_slot_index, item)
+            && target_item.is_same_item_and_components(item)
+        {
+            let slot_item_limit = i32::min(
+                self.max_stack_size(target_slot_index),
+                item.kind.max_stack_size(),
+            );
+            let space = i32::max(slot_item_limit - target_item.count, 0);
+            let moved = i32::min(space, item.count);
+            item.count -= moved;
 
-                // get the target slot again but mut this time so we can update
-                // it
-                let target_slot = self.slot_mut(target_slot_index).unwrap();
-                *target_slot = ItemStack::from(new_target_slot_data);
-
-                item_slot.update_empty();
+            // get the target slot again but mut this time so we can update it
+            if let ItemStack::Present(target_item) = self.slot_mut(target_slot_index).unwrap() {
+                target_item.count += moved;
             }
+
+            item_slot.update_empty();
         }
     }
 

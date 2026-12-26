@@ -20,6 +20,7 @@ pub enum Action {
     DropAllItems = 4,
     DropItem = 5,
     ReleaseUseItem = 6,
-    SwapItemWithOffhand = 7,
-    Stab = 8,
+    CancelUseItem = 7,
+    SwapItemWithOffhand = 8,
+    Stab = 9,
 }

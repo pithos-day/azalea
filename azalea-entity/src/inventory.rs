@@ -366,7 +366,18 @@ impl Inventory {
             }
             ClickOperation::Swap(s) => {
                 let source_slot_index = s.source_slot as usize;
-                let target_slot_index = s.target_slot as usize;
+                let target_slot_index = match s.target_slot {
+                    0..=8 => *self.menu().hotbar_slots_range().start() + usize::from(s.target_slot),
+                    40 => {
+                        if self.id != 0 {
+                            // the offhand isn't part of other menus, so wait
+                            // for the server
+                            return;
+                        }
+                        azalea_inventory::Player::OFFHAND_SLOT
+                    }
+                    slot => usize::from(slot),
+                };
 
                 let Some(source_slot) = self.menu().slot(source_slot_index) else {
                     return;
@@ -383,6 +394,7 @@ impl Inventory {
                         let source_slot = source_slot.clone();
                         let target_slot = self.menu_mut().slot_mut(target_slot_index).unwrap();
                         *target_slot = source_slot;
+                        *self.menu_mut().slot_mut(source_slot_index).unwrap() = ItemStack::Empty;
                     }
                 } else if source_slot.is_empty() {
                     let target_item = target_slot
@@ -748,5 +760,67 @@ mod tests {
             &ItemStack::new(ItemKind::Azalea, 32)
         );
         assert_eq!(inventory.carried, ItemStack::new(ItemKind::Azalea, 32));
+    }
+
+    fn chest_with(chest: ItemStack, player: ItemStack) -> Inventory {
+        let mut inventory = Inventory {
+            id: 1,
+            container_menu: Some(Box::new(Menu::Generic9x3 {
+                contents: SlotList::default(),
+                player: SlotList::default(),
+            })),
+            ..Default::default()
+        };
+        let player_slot = *inventory.menu().player_slots_range().start();
+        *inventory.menu_mut().slot_mut(0_usize).unwrap() = chest;
+        *inventory.menu_mut().slot_mut(player_slot).unwrap() = player;
+        inventory
+    }
+
+    #[test]
+    fn test_shift_click_merges_stacks() {
+        for (kind, chest, player, merged, left) in [
+            (ItemKind::Cobblestone, 10, 40, 50, 0),
+            (ItemKind::Cobblestone, 40, 40, 64, 16),
+            (ItemKind::Egg, 10, 10, 16, 4),
+        ] {
+            let mut inventory =
+                chest_with(ItemStack::new(kind, chest), ItemStack::new(kind, player));
+            // the first hotbar slot is where the rest would go
+            inventory.simulate_click(
+                &QuickMoveClick::Left { slot: 0 }.into(),
+                &PlayerAbilities::default(),
+            );
+            let slots = inventory.menu().slots();
+            let player_slots = &slots[inventory.menu().player_slots_range()];
+            let mut counts = player_slots
+                .iter()
+                .map(ItemStack::count)
+                .filter(|count| *count > 0)
+                .collect::<Vec<_>>();
+            counts.sort_by_key(|count| -count);
+            let expected = [merged, left].into_iter().filter(|count| *count > 0);
+            assert_eq!(counts, expected.collect::<Vec<_>>());
+            assert_eq!(slots[0], ItemStack::Empty);
+        }
+    }
+
+    #[test]
+    fn test_swap_with_hotbar() {
+        let mut inventory = Inventory::default();
+        let sword = ItemStack::new(ItemKind::IronSword, 1);
+        *inventory.menu_mut().slot_mut(20_usize).unwrap() = sword.clone();
+        inventory.simulate_click(
+            &azalea_inventory::operations::SwapClick {
+                source_slot: 20,
+                target_slot: 8,
+            }
+            .into(),
+            &PlayerAbilities::default(),
+        );
+        let slots = inventory.menu().slots();
+        assert_eq!(slots[44], sword);
+        assert_eq!(slots[20], ItemStack::Empty);
+        assert_eq!(slots[8], ItemStack::Empty);
     }
 }
