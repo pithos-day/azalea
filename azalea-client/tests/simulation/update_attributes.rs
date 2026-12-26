@@ -1,12 +1,13 @@
 use azalea_client::test_utils::prelude::*;
-use azalea_core::attribute_modifier_operation::AttributeModifierOperation;
+use azalea_core::{
+    attribute_modifier_operation::AttributeModifierOperation, identifier::Identifier,
+};
 use azalea_entity::{Attributes, attributes::sprinting_modifier};
-use azalea_inventory::components::AttributeModifier;
 use azalea_protocol::packets::{
     ConnectionProtocol,
     game::{ClientboundUpdateAttributes, c_update_attributes::AttributeSnapshot},
 };
-use azalea_registry::{builtin::Attribute, identifier::Identifier};
+use azalea_registry::{builtin::Attribute, item::components::AttributeModifier};
 
 fn speed_effect() -> AttributeModifier {
     AttributeModifier {
@@ -52,7 +53,8 @@ fn test_update_attributes() {
     assert!((attributes.movement_speed.calculate() - expected).abs() < 1e-9);
     assert_eq!(attributes.step_height.calculate(), 1.0);
 
-    // the effect ends, and the server now thinks we're sprinting while we've stopped
+    // the effect ends, and the server now thinks we're sprinting while we've
+    // stopped
     simulation.with_component_mut::<Attributes>(|attributes| {
         attributes.movement_speed.remove(&sprinting_modifier().id);
     });
