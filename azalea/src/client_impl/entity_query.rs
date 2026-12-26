@@ -1,7 +1,7 @@
 use std::{any, sync::Arc};
 
 use azalea_core::position::Vec3;
-use azalea_entity::{LocalEntity, Position, metadata};
+use azalea_entity::{LocalEntity, Position, indexing::EntityIdIndex, metadata};
 use azalea_world::WorldName;
 use bevy_ecs::{
     component::Component,
@@ -249,8 +249,8 @@ impl Client {
     /// This is a shortcut for calling [`Self::nearest_entities`] with the
     /// filter `With<metadata::Player>`.
     ///
-    /// If you're in a swarm, this includes all players that are visible by at
-    /// least one client.
+    /// If you're in a swarm, this only includes the players that this client
+    /// can see.
     pub fn nearby_players(&self) -> AzaleaResult<Box<[EntityRef]>> {
         self.nearest_entities::<(With<metadata::Player>, Without<LocalEntity>)>()
     }
@@ -279,7 +279,14 @@ impl Client {
         let world_name = self.component::<WorldName>()?.clone();
         let position = **self.component::<Position>()?;
 
-        Ok(predicate.find_all_sorted(self.ecs.clone(), &world_name, position))
+        let mut found = predicate
+            .find_all_sorted(self.ecs.clone(), &world_name, position)
+            .into_vec();
+        // in a swarm, the ECS also has the entities that only other clients can
+        // see
+        let index = self.component::<EntityIdIndex>()?;
+        found.retain(|entity| *entity == self.entity || index.contains_ecs_entity(*entity));
+        Ok(found.into_boxed_slice())
     }
 
     /// Get a component from an entity.
