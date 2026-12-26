@@ -36,6 +36,7 @@ impl Plugin for ChunksPlugin {
                 .before(perform_respawn),
         )
         .add_message::<ReceiveChunkEvent>()
+        .add_message::<UnloadChunkEvent>()
         .add_message::<ChunkBatchStartEvent>()
         .add_message::<ChunkBatchFinishedEvent>();
     }
@@ -45,6 +46,38 @@ impl Plugin for ChunksPlugin {
 pub struct ReceiveChunkEvent {
     pub entity: Entity,
     pub packet: ClientboundLevelChunkWithLight,
+}
+
+/// Sent when the server tells us to forget a chunk, or when we've switched to
+/// another world.
+///
+/// Received chunks aren't loaded until the next [`Update`], so if this was
+/// handled immediately then a chunk that's received and forgotten at the same
+/// time would stay loaded.
+#[derive(Message)]
+pub struct UnloadChunkEvent {
+    entity: Entity,
+    /// The chunk to forget, or `None` if it's all of them.
+    pos: Option<ChunkPos>,
+    /// The number of [`ReceiveChunkEvent`]s that were sent before this.
+    received_count: usize,
+}
+impl UnloadChunkEvent {
+    pub fn forget(entity: Entity, pos: ChunkPos, received: &Messages<ReceiveChunkEvent>) -> Self {
+        Self {
+            entity,
+            pos: Some(pos),
+            received_count: received.oldest_message_count() + received.len(),
+        }
+    }
+    /// Ignore the chunks that were meant for the previous world.
+    pub fn all(entity: Entity, received: &Messages<ReceiveChunkEvent>) -> Self {
+        Self {
+            entity,
+            pos: None,
+            received_count: received.oldest_message_count() + received.len(),
+        }
+    }
 }
 
 #[derive(Clone, Component, Debug)]
@@ -66,9 +99,32 @@ pub struct ChunkBatchFinishedEvent {
 
 pub fn handle_receive_chunk_event(
     mut events: MessageReader<ReceiveChunkEvent>,
+    mut unload_events: MessageReader<UnloadChunkEvent>,
     mut query: Query<&WorldHolder>,
 ) {
-    for event in events.read() {
+    let unloads = unload_events.read().collect::<Vec<_>>();
+    let forget = |unload: &UnloadChunkEvent, query: &Query<&WorldHolder>| {
+        if let Some(pos) = unload.pos
+            && let Ok(world_holder) = query.get(unload.entity)
+        {
+            let world = world_holder.shared.read();
+            let mut partial_world = world_holder.partial.write();
+            partial_world.chunks.forget(&pos, &world.chunks);
+        }
+    };
+    let mut next_unloads = unloads.iter().peekable();
+
+    for (event, id) in events.read_with_id() {
+        while let Some(unload) = next_unloads.next_if(|unload| unload.received_count <= id.id) {
+            forget(unload, &query);
+        }
+        let is_for_previous_world = next_unloads
+            .clone()
+            .any(|unload| unload.entity == event.entity && unload.pos.is_none());
+        if is_for_previous_world {
+            continue;
+        }
+
         let pos = ChunkPos::new(event.packet.x, event.packet.z);
 
         let local_player = query.get_mut(event.entity).unwrap();
@@ -102,6 +158,10 @@ pub fn handle_receive_chunk_event(
                 world.chunks.height()
             );
         }
+    }
+
+    for unload in next_unloads {
+        forget(unload, &query);
     }
 }
 

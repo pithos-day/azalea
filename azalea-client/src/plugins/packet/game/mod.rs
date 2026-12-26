@@ -232,6 +232,8 @@ impl GamePacketHandler<'_> {
             ResMut<Worlds>,
             ResMut<EntityUuidIndex>,
             LoadedByQuery,
+            Res<Messages<_>>,
+            MessageWriter<chunks::UnloadChunkEvent>,
         )>(
             self.ecs,
             |(
@@ -241,6 +243,8 @@ impl GamePacketHandler<'_> {
                 mut worlds,
                 mut entity_uuid_index,
                 loaded_by_query,
+                received_chunks,
+                mut unload_chunk_events,
             )| {
                 let (
                     game_profile,
@@ -284,6 +288,8 @@ impl GamePacketHandler<'_> {
                 // set the partial world to an empty world (when we add chunks
                 // or entities those will be in the `worlds`)
 
+                unload_chunk_events
+                    .write(chunks::UnloadChunkEvent::all(self.player, &received_chunks));
                 *world_holder.partial.write() = PartialWorld::new(
                     azalea_world::chunk::calculate_chunk_storage_range(
                         client_information.view_distance.into(),
@@ -383,6 +389,11 @@ impl GamePacketHandler<'_> {
 
     pub fn set_cursor_item(&mut self, p: &ClientboundSetCursorItem) {
         debug!("Got set cursor item packet {p:?}");
+
+        as_system::<Query<&mut Inventory>>(self.ecs, |mut query| {
+            let mut inventory = query.get_mut(self.player).unwrap();
+            inventory.carried = p.contents.clone();
+        });
     }
 
     pub fn update_tags(&mut self, p: &ClientboundUpdateTags) {
@@ -1184,6 +1195,11 @@ impl GamePacketHandler<'_> {
         as_system::<(Commands, Query<&mut Inventory>)>(self.ecs, |(mut commands, mut query)| {
             let mut inventory = query.get_mut(self.player).unwrap();
 
+            if p.container_id == inventory.id {
+                inventory.carried = p.carried_item.clone();
+                inventory.state_id = p.state_id;
+            }
+
             // container id 0 is always the player's inventory
             if p.container_id == 0 {
                 // this is just so it has the same type as the `else` block
@@ -1288,13 +1304,14 @@ impl GamePacketHandler<'_> {
     pub fn forget_level_chunk(&mut self, p: &ClientboundForgetLevelChunk) {
         debug!("Got forget level chunk packet {p:?}");
 
-        as_system::<Query<&WorldHolder>>(self.ecs, |mut query| {
-            let local_player = query.get_mut(self.player).unwrap();
-
-            let world = local_player.shared.read();
-            let mut partial_world = local_player.partial.write();
-
-            partial_world.chunks.forget(&p.pos, &world.chunks);
+        // chunks that we've received are only loaded later, so this has to wait
+        // for them
+        as_system::<(Res<Messages<_>>, MessageWriter<_>)>(self.ecs, |(received, mut events)| {
+            events.write(chunks::UnloadChunkEvent::forget(
+                self.player,
+                p.pos,
+                &received,
+            ));
         });
     }
 
@@ -1431,9 +1448,19 @@ impl GamePacketHandler<'_> {
             MessageWriter<_>,
             ResMut<Worlds>,
             LoadedByQuery,
+            Res<Messages<_>>,
+            MessageWriter<chunks::UnloadChunkEvent>,
         )>(
             self.ecs,
-            |(mut commands, mut query, mut events, mut worlds, loaded_by_query)| {
+            |(
+                mut commands,
+                mut query,
+                mut events,
+                mut worlds,
+                loaded_by_query,
+                received_chunks,
+                mut unload_chunk_events,
+            )| {
                 let Ok((
                     mut world_holder,
                     minecraft_entity_id,
@@ -1479,6 +1506,8 @@ impl GamePacketHandler<'_> {
                 // set the partial world to an empty world (when we add chunks
                 // or entities, those will be in the `worlds`)
 
+                unload_chunk_events
+                    .write(chunks::UnloadChunkEvent::all(self.player, &received_chunks));
                 *world_holder.partial.write() = PartialWorld::new(
                     azalea_world::chunk::calculate_chunk_storage_range(
                         client_information.view_distance.into(),
@@ -1665,7 +1694,33 @@ impl GamePacketHandler<'_> {
             }
         });
     }
-    pub fn set_player_inventory(&mut self, _p: &ClientboundSetPlayerInventory) {}
+    pub fn set_player_inventory(&mut self, p: &ClientboundSetPlayerInventory) {
+        debug!("Got set player inventory packet {p:?}");
+
+        // the packet counts from the hotbar, then the rest of the inventory,
+        // then the armor from the feet up, and then the offhand
+        let slot = match p.slot as usize {
+            slot @ 0..=8 => slot + 36,
+            slot @ 9..=35 => slot,
+            slot @ 36..=39 => 8 - (slot - 36),
+            40 => azalea_inventory::Player::OFFHAND_SLOT,
+            _ => return,
+        };
+        as_system::<Query<&mut Inventory>>(self.ecs, |mut query| {
+            let mut inventory = query.get_mut(self.player).unwrap();
+            if let Some(slot) = inventory.inventory_menu.slot_mut(slot) {
+                *slot = p.contents.clone();
+            }
+            // the open container has its own copy of the slots
+            if inventory.container_menu.is_some() && (9..45).contains(&slot) {
+                let menu = inventory.menu_mut();
+                let index = *menu.player_slots_range().start() + slot - 9;
+                if let Some(slot) = menu.slot_mut(index) {
+                    *slot = p.contents.clone();
+                }
+            }
+        });
+    }
     pub fn projectile_power(&mut self, _p: &ClientboundProjectilePower) {}
     pub fn custom_report_details(&mut self, _p: &ClientboundCustomReportDetails) {}
     pub fn server_links(&mut self, _p: &ClientboundServerLinks) {}

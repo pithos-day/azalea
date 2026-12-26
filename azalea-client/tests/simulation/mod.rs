@@ -8,6 +8,7 @@ mod elytra_start_conditions;
 mod enchantments;
 mod entities;
 mod fast_login;
+mod forget_chunk_order;
 mod login_to_dimension_with_same_name;
 mod mining;
 mod packet_order;
