@@ -14,6 +14,7 @@ use azalea_client::{
 };
 use azalea_core::position::{BlockPos, Vec3};
 use azalea_inventory::Menu;
+use azalea_physics::collision::BlockWithShape;
 use azalea_registry::builtin::BlockKind;
 use azalea_world::World;
 use bevy_ecs::{entity::Entity, message::MessageWriter, system::Commands, world::EntityWorldMut};
@@ -143,10 +144,25 @@ impl ExecuteCtx<'_, '_, '_, '_, '_, '_, '_, '_> {
         self.set_sneaking(true);
     }
 
+    /// Stay afloat while moving through water.
+    ///
+    /// If there's a ceiling right above the two blocks that we're trying to
+    /// enter, this lets us sink instead of floating above the opening.
     pub fn jump_if_in_water(&mut self) {
-        if self.physics.is_in_water() {
-            self.jump();
+        if !self.physics.is_in_water() {
+            return;
         }
+        let is_above_target =
+            self.target.y <= self.start.y && self.position.y > self.target.y as f64 + 0.1;
+        if is_above_target && self.has_ceiling(self.target) {
+            return;
+        }
+        self.jump();
+    }
+
+    fn has_ceiling(&self, pos: BlockPos) -> bool {
+        let block_state = self.world.read().chunks.get_block_state(pos.up(2));
+        !block_state.unwrap_or_default().is_collision_shape_empty()
     }
 
     /// Returns whether this block could be mined.
