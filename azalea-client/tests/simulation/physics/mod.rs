@@ -3,4 +3,5 @@
 mod correct_movement;
 mod correct_sneak_movement;
 mod correct_sprint_sneak_movement;
+mod sneak_over_hanging_vines;
 mod teleport_movement;

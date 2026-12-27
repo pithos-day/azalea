@@ -330,8 +330,8 @@ fn get_max_up_step(attributes: &Attributes) -> f32 {
 
 fn is_above_ground(ctx: &CanFallAtLeastCtx, max_up_step: f32) -> bool {
     ctx.physics.on_ground()
-        && ctx.physics.fall_distance < max_up_step as f64
-        && !can_fall_at_least(ctx, 0., 0., max_up_step as f64 - ctx.physics.fall_distance)
+        || ctx.physics.fall_distance < max_up_step as f64
+            && !can_fall_at_least(ctx, 0., 0., max_up_step as f64 - ctx.physics.fall_distance)
 }
 
 pub struct CanFallAtLeastCtx<'world, 'state, 'a, 'b> {
