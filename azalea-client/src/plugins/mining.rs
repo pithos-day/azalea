@@ -658,7 +658,9 @@ pub fn continue_mining_block(
 
             trace!("target_block_state: {target_block_state:?}");
 
-            if target_block_state.is_air() {
+            // the block may have been broken already, with water flowing into
+            // its place
+            if target_block_state.outline_shape(mining.pos).is_empty() {
                 commands.entity(entity).remove::<Mining>();
                 continue;
             }

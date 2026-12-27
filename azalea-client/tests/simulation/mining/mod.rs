@@ -3,3 +3,4 @@
 mod mine_block_rollback;
 mod mine_block_timing_hand;
 mod mine_block_without_rollback;
+mod stop_mining_when_block_becomes_water;
