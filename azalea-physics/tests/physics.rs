@@ -9,7 +9,10 @@ use azalea_core::{
     position::{BlockPos, ChunkPos, Vec3},
     tick::GameTick,
 };
-use azalea_entity::{EntityBundle, EntityPlugin, HasClientLoaded, LocalEntity, Physics, Position};
+use azalea_entity::{
+    EntityBundle, EntityPlugin, HasClientLoaded, LocalEntity, Physics, Position,
+    metadata::{AbstractLiving, Player},
+};
 use azalea_physics::PhysicsPlugin;
 use azalea_registry::{
     builtin::{BlockKind, EntityKind},
@@ -560,4 +563,58 @@ fn test_afk_pool() {
         ]
     );
     assert_eq!(loops_done, 1);
+}
+
+#[test]
+fn test_push_overlapping_players() {
+    let mut app = make_test_app();
+    let world_lock = insert_overworld(&mut app);
+    let mut partial_world = PartialWorld::default();
+    partial_world.chunks.set(
+        &ChunkPos { x: 0, z: 0 },
+        Some(Chunk::default()),
+        &mut world_lock.write().chunks,
+    );
+    for x in 0..16 {
+        for z in 0..16 {
+            world_lock
+                .write()
+                .chunks
+                .set_block_state(BlockPos::new(x, 69, z), BlockKind::Stone.into());
+        }
+    }
+
+    let mut spawn = |id: i32, uuid: u128, x: f64, is_local: bool| {
+        let bundle = EntityBundle::new(
+            Uuid::from_u128(uuid),
+            MinecraftEntityId(id),
+            Vec3::new(x, 70., 8.),
+            EntityKind::Player,
+            WorldName::new("minecraft:overworld"),
+        );
+        let mut entity = app.world_mut().spawn((bundle, Player));
+        entity.insert(AbstractLiving);
+        if is_local {
+            entity.insert((LocalEntity, HasClientLoaded));
+        }
+        entity.id()
+    };
+    let a = spawn(0, 1, 8., true);
+    let b = spawn(1, 2, 8.2, true);
+    // an outdated copy of `a` that was made when `b` saw it
+    spawn(2, 1, 8.1, false);
+    let alone = spawn(3, 3, 4., true);
+
+    app.update();
+    for _ in 0..40 {
+        app.world_mut().run_schedule(GameTick);
+        app.update();
+    }
+
+    let x = |entity| app.world().get::<Position>(entity).unwrap().x;
+    let gap = x(b) - x(a);
+    // they keep sliding a bit after they stop touching
+    assert!((0.6..1.).contains(&gap), "{gap}");
+    assert!((x(a) + x(b) - 16.2).abs() < 0.02, "{} {}", x(a), x(b));
+    assert_eq!(x(alone), 4.);
 }

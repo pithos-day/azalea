@@ -4,6 +4,7 @@ pub mod client_movement;
 pub mod clip;
 pub mod collision_impl;
 pub mod fluids;
+pub mod pushing;
 pub mod travel;
 
 use std::collections::HashSet;
@@ -75,6 +76,7 @@ impl Plugin for PhysicsPlugin {
                 ai_step,
                 travel::travel,
                 apply_effects_from_blocks,
+                pushing::push_entities,
             )
                 .chain()
                 .in_set(PhysicsSystems)
@@ -199,8 +201,8 @@ pub fn ai_step(
             physics.no_jump_delay = 0;
         }
 
-        // TODO: freezing, pushEntities, drowning damage (in their own systems,
-        // after `travel`)
+        // TODO: freezing, drowning damage (in their own systems, after
+        // `travel`)
     }
 }
 
