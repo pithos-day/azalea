@@ -26,7 +26,7 @@ use azalea_physics::{
 };
 use azalea_protocol::packets::game::{
     ServerboundInteract, ServerboundPunch, ServerboundUseItem, s_interact::InteractionHand,
-    s_use_item_on::ServerboundUseItemOn,
+    s_use_item_on::{BlockHit, ServerboundUseItemOn},
 };
 use azalea_registry::item::{ItemComponentsExt, ItemStack, ItemStackData, components};
 use azalea_world::World;
@@ -81,11 +81,17 @@ pub struct BlockStatePredictionHandler {
     /// The total number of changes that this client has made to blocks.
     seq: u32,
     server_state: HashMap<BlockPos, ServerVerifiedState>,
+    /// How many times in a row each block was rolled back even though the
+    /// server never told us what's there.
+    unexplained_rollbacks: HashMap<BlockPos, u32>,
 }
 #[derive(Clone, Debug)]
 struct ServerVerifiedState {
     seq: u32,
     block_state: BlockState,
+    /// Whether the server sent `block_state`, instead of us having assumed that
+    /// it's what we had before the prediction.
+    is_confirmed: bool,
     /// Used for teleporting the player back if we're colliding with the block
     /// that got placed back.
     #[allow(unused)]
@@ -120,6 +126,7 @@ impl BlockStatePredictionHandler {
             .or_insert(ServerVerifiedState {
                 seq: self.seq,
                 block_state: old_state,
+                is_confirmed: false,
                 player_pos,
             });
     }
@@ -131,16 +138,31 @@ impl BlockStatePredictionHandler {
     ///
     /// [`ClientboundBlockChangedAck`]: azalea_protocol::packets::game::ClientboundBlockChangedAck
     pub fn update_known_server_state(&mut self, pos: BlockPos, state: BlockState) -> bool {
+        self.unexplained_rollbacks.remove(&pos);
         if let Some(s) = self.server_state.get_mut(&pos) {
             s.block_state = state;
+            s.is_confirmed = true;
             true
         } else {
             false
         }
     }
 
-    pub fn end_prediction_up_to(&mut self, seq: u32, world: &World) {
+    /// Roll back the predictions that the server has handled, unless it sent
+    /// a different state for them.
+    ///
+    /// Returns the blocks that we should ask the server about, see
+    /// [`Self::query_block`]. If we keep breaking a block and it keeps coming
+    /// back without the server having sent an update for it, then we probably
+    /// missed that it's already gone.
+    #[must_use]
+    pub fn end_prediction_up_to(&mut self, seq: u32, world: &World) -> Vec<BlockPos> {
+        /// The server can legitimately ignore us once if it thinks that we
+        /// broke the block too fast, since it'll break it a bit later.
+        const MAX_UNEXPLAINED_ROLLBACKS: u32 = 2;
+
         let mut to_remove = Vec::new();
+        let mut to_query = Vec::new();
         for (pos, state) in &self.server_state {
             if state.seq > seq {
                 continue;
@@ -154,6 +176,13 @@ impl BlockStatePredictionHandler {
                 continue;
             }
             world.set_block_state(*pos, server_block_state);
+            if !state.is_confirmed {
+                let rollbacks = self.unexplained_rollbacks.entry(*pos).or_default();
+                *rollbacks += 1;
+                if *rollbacks >= MAX_UNEXPLAINED_ROLLBACKS {
+                    to_query.push(*pos);
+                }
+            }
             // TODO: implement these two functions
             // if is_colliding(player, *pos, server_block_state) {
             //     abs_snap_to(state.player_pos);
@@ -162,6 +191,29 @@ impl BlockStatePredictionHandler {
 
         for pos in to_remove {
             self.server_state.remove(&pos);
+        }
+        for pos in &to_query {
+            self.unexplained_rollbacks.remove(pos);
+        }
+        to_query
+    }
+
+    /// A packet that makes the server tell us what's at `pos`, and at the block
+    /// above it.
+    ///
+    /// The server always replies to block interactions with the current state.
+    /// Interactions with the off hand don't open containers or doors.
+    pub fn query_block(&mut self, pos: BlockPos) -> ServerboundUseItemOn {
+        ServerboundUseItemOn {
+            hand: InteractionHand::OffHand,
+            block_hit: BlockHit {
+                block_pos: pos,
+                direction: Direction::Up,
+                location: pos.center(),
+                inside: false,
+                world_border: false,
+            },
+            seq: self.start_predicting(),
         }
     }
 }
@@ -464,5 +516,58 @@ fn update_attributes_for_gamemode(
                 .entity_interaction_range
                 .remove(&creative_entity_interaction_range_modifier().id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use azalea_core::position::ChunkPos;
+    use azalea_registry::builtin::BlockKind;
+    use azalea_world::{Chunk, PartialChunkStorage};
+
+    use super::*;
+
+    /// Break the block at `pos`, and let the server acknowledge it. `update` is
+    /// what the server sent before the acknowledgement.
+    fn break_block(
+        handler: &mut BlockStatePredictionHandler,
+        world: &World,
+        pos: BlockPos,
+        update: Option<BlockState>,
+    ) -> Vec<BlockPos> {
+        let seq = handler.start_predicting();
+        let old_state = world.set_block_state(pos, BlockState::AIR).unwrap();
+        handler.retain_known_server_state(pos, old_state, Vec3::ZERO);
+        if let Some(state) = update {
+            assert!(handler.update_known_server_state(pos, state));
+        }
+        handler.end_prediction_up_to(seq, world)
+    }
+
+    #[test]
+    fn query_blocks_that_keep_coming_back_without_an_update() {
+        let mut partial = PartialChunkStorage::new(1);
+        let mut world = World::default();
+        partial.set(
+            &ChunkPos::new(0, 0),
+            Some(Chunk::default()),
+            &mut world.chunks,
+        );
+        let pos = BlockPos::new(1, 2, 3);
+        let stone = BlockState::from(BlockKind::Stone);
+        let mut handler = BlockStatePredictionHandler::default();
+
+        world.set_block_state(pos, stone);
+        assert!(break_block(&mut handler, &world, pos, None).is_empty());
+        assert_eq!(world.get_block_state(pos), Some(stone));
+        assert_eq!(break_block(&mut handler, &world, pos, None), vec![pos]);
+
+        // the server rejected it, so there's nothing to ask
+        for _ in 0..4 {
+            assert!(break_block(&mut handler, &world, pos, Some(stone)).is_empty());
+        }
+
+        assert!(break_block(&mut handler, &world, pos, Some(BlockState::AIR)).is_empty());
+        assert_eq!(world.get_block_state(pos), Some(BlockState::AIR));
     }
 }
