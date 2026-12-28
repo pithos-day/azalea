@@ -421,3 +421,25 @@ fn test_ascend_onto_stairs() {
         }
     }
 }
+
+#[test]
+fn test_start_below_ceiling_while_floating() {
+    let feet = BlockPos::new(0, 71, 0);
+    let start_with = |blocks: &[(BlockPos, BlockState)]| {
+        let mut partial_chunks = PartialChunkStorage::default();
+        let mut chunks = ChunkStorage::default();
+        partial_chunks.set(&ChunkPos::from(&feet), Some(Chunk::default()), &mut chunks);
+        for (pos, block_state) in blocks {
+            chunks.set_block_state(*pos, *block_state);
+        }
+        super::start_block_pos(&chunks, feet.center_bottom().up(0.5))
+    };
+    let water = (feet, BlockKind::Water.into());
+    let ceiling = (feet.up(2), BlockKind::Stone.into());
+    let slab = (feet, BlockKind::StoneSlab.into());
+
+    assert_eq!(start_with(&[water]), feet.up(1));
+    assert_eq!(start_with(&[water, ceiling]), feet);
+    // standing on a slab is still the block above it
+    assert_eq!(start_with(&[slab, ceiling]), feet.up(1));
+}

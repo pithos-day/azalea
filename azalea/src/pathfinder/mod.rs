@@ -46,7 +46,8 @@ use azalea_core::{
     tick::GameTick,
 };
 use azalea_entity::{LocalEntity, Position, inventory::Inventory, metadata::Player};
-use azalea_world::{WorldName, Worlds};
+use azalea_physics::collision::BlockWithShape;
+use azalea_world::{ChunkStorage, WorldName, Worlds};
 use bevy_app::{PreUpdate, Update};
 use bevy_ecs::prelude::*;
 use bevy_tasks::{AsyncComputeTaskPool, Task};
@@ -337,7 +338,11 @@ pub fn goto_listener(
             }
         }
 
-        let cur_pos = player_pos_to_block_pos(**position);
+        let world_lock = worlds
+            .get(world_name)
+            .expect("Entity tried to pathfind but the entity isn't in a valid world");
+
+        let cur_pos = start_block_pos(&world_lock.read().chunks, **position);
 
         if event.goal.success(cur_pos) {
             // we're already at the goal, nothing to do
@@ -352,10 +357,6 @@ pub fn goto_listener(
         pathfinder.goal = Some(event.goal.clone());
         pathfinder.opts = Some(event.opts.clone());
         pathfinder.is_calculating = true;
-
-        let world_lock = worlds
-            .get(world_name)
-            .expect("Entity tried to pathfind but the entity isn't in a valid world");
 
         let goal = event.goal.clone();
         let entity = event.entity;
@@ -498,6 +499,24 @@ pub fn goto_listener(
 pub fn player_pos_to_block_pos(position: Vec3) -> BlockPos {
     // 0.5 to account for non-full blocks
     BlockPos::from(position.up(0.5))
+}
+
+/// The block that a path from the given position should start at.
+///
+/// This is [`player_pos_to_block_pos`], unless the player is floating right
+/// below a ceiling and there's no space for them in the block above.
+pub fn start_block_pos(chunks: &ChunkStorage, position: Vec3) -> BlockPos {
+    let rounded = player_pos_to_block_pos(position);
+    let feet = BlockPos::from(position);
+    let is_solid = |pos| {
+        let block_state = chunks.get_block_state(pos).unwrap_or_default();
+        !block_state.is_collision_shape_empty()
+    };
+    if rounded != feet && is_solid(rounded.up(1)) && !is_solid(feet) {
+        feet
+    } else {
+        rounded
+    }
 }
 
 pub struct CalculatePathCtx {

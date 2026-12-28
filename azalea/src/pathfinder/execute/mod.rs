@@ -32,7 +32,7 @@ use crate::{
         debug::debug_render_path_with_particles,
         execute::simulation::SimulatingPathState,
         moves::{ExecuteCtx, IsReachedCtx},
-        player_pos_to_block_pos,
+        player_pos_to_block_pos, start_block_pos,
     },
 };
 
@@ -379,12 +379,12 @@ fn patch_path_from_timeout(
     inventory: &Inventory,
 ) {
     executing_path.queued_path = None;
-    let cur_pos = player_pos_to_block_pos(**position);
-    executing_path.last_reached_node = cur_pos;
-
     let world_lock = worlds
         .get(world_name)
         .expect("Entity tried to pathfind but the entity isn't in a valid world");
+    let cur_pos = start_block_pos(&world_lock.read().chunks, **position);
+    executing_path.last_reached_node = cur_pos;
+
     let Some(opts) = pathfinder.opts.clone() else {
         warn!(
             "pathfinder was going to patch path because of timeout, but pathfinder.opts was None"
