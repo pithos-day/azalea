@@ -1,7 +1,10 @@
 use std::ops::RangeInclusive;
 
 use azalea_buf::AzBuf;
-use azalea_registry::item::{ItemComponentsExt, ItemStack, ItemStackData};
+use azalea_registry::item::{
+    ItemComponentsExt, ItemStack, ItemStackData,
+    components::{EquipmentSlot, Equippable},
+};
 
 use crate::{
     AnvilMenuLocation, BeaconMenuLocation, BlastFurnaceMenuLocation, BrewingStandMenuLocation,
@@ -341,27 +344,22 @@ impl Menu {
                 PlayerMenuLocation::Armor => {
                     self.try_move_item_to_slots(slot_index, Player::INVENTORY_SLOTS)
                 }
-                _ => {
-                    // TODO: armor handling (see quickMoveStack in
-                    // InventoryMenu.java)
-
-                    // if slot.kind().is_armor() &&
-
-                    // also offhand handling
-
-                    if l == PlayerMenuLocation::Inventory {
+                PlayerMenuLocation::Inventory | PlayerMenuLocation::Offhand => {
+                    if let Some(worn) = self.slot(slot_index).and_then(worn_slot)
+                        && self.slot(worn).is_some_and(ItemStack::is_empty)
+                    {
+                        self.try_move_item_to_slots(slot_index, worn..=worn)
+                    } else if l == PlayerMenuLocation::Offhand {
+                        self.try_move_item_to_slots(slot_index, Player::INVENTORY_SLOTS)
+                    } else if Player::is_hotbar_slot(slot_index) {
                         // shift-clicking in hotbar moves to inventory, and vice
                         // versa
-                        if Player::is_hotbar_slot(slot_index) {
-                            self.try_move_item_to_slots(
-                                slot_index,
-                                Player::INVENTORY_WITHOUT_HOTBAR_SLOTS,
-                            )
-                        } else {
-                            self.try_move_item_to_slots(slot_index, Player::HOTBAR_SLOTS)
-                        }
+                        self.try_move_item_to_slots(
+                            slot_index,
+                            Player::INVENTORY_WITHOUT_HOTBAR_SLOTS,
+                        )
                     } else {
-                        to_player_slots()
+                        self.try_move_item_to_slots(slot_index, Player::HOTBAR_SLOTS)
                     }
                 }
             },
@@ -595,19 +593,23 @@ impl Menu {
     }
 
     /// Get the maximum number of items that can be placed in this slot.
-    pub fn max_stack_size(&self, _target_slot_index: usize) -> i32 {
-        64
+    pub fn max_stack_size(&self, target_slot_index: usize) -> i32 {
+        match self.location_for_slot(target_slot_index) {
+            Some(MenuLocation::Player(PlayerMenuLocation::Armor)) => 1,
+            _ => 64,
+        }
     }
 
     /// Try moving an item to a set of slots in this menu.
     ///
-    /// Returns the updated item slot.
+    /// Returns whether any of the items were moved.
     fn try_move_item_to_slots(
         &mut self,
         item_slot_index: usize,
         target_slot_indices: RangeInclusive<usize>,
     ) -> bool {
         let mut item_slot = self.slot(item_slot_index).unwrap().clone();
+        let original_count = item_slot.count();
 
         // first see if we can stack it with another item
         if item_slot.kind().stackable() {
@@ -629,10 +631,9 @@ impl Menu {
             }
         }
 
-        let is_source_slot_now_empty = item_slot.is_empty();
-
+        let is_changed = item_slot.count() != original_count;
         *self.slot_mut(item_slot_index).unwrap() = item_slot;
-        is_source_slot_now_empty
+        is_changed
     }
 
     /// Merge this item slot into the target item slot, only if the target item
@@ -685,5 +686,19 @@ impl Menu {
             let target_slot = self.slot_mut(target_slot_index).unwrap();
             *target_slot = new_target_slot_data.into();
         }
+    }
+}
+
+/// The slot in the player's inventory menu where the item is worn or held in
+/// the offhand, or `None` if it can't be equipped by players.
+fn worn_slot(item: &ItemStack) -> Option<usize> {
+    let armor = *Player::ARMOR_SLOTS.start();
+    match item.get_component::<Equippable>()?.slot {
+        EquipmentSlot::Head => Some(armor),
+        EquipmentSlot::Chest => Some(armor + 1),
+        EquipmentSlot::Legs => Some(armor + 2),
+        EquipmentSlot::Feet => Some(armor + 3),
+        EquipmentSlot::Offhand => Some(Player::OFFHAND_SLOT),
+        EquipmentSlot::Mainhand | EquipmentSlot::Body | EquipmentSlot::Saddle => None,
     }
 }

@@ -823,4 +823,56 @@ mod tests {
         assert_eq!(slots[20], ItemStack::Empty);
         assert_eq!(slots[8], ItemStack::Empty);
     }
+    fn shift_click(inventory: &mut Inventory, slot: u16) {
+        inventory.simulate_click(
+            &QuickMoveClick::Left { slot }.into(),
+            &PlayerAbilities::default(),
+        );
+    }
+
+    #[test]
+    fn test_shift_click_equips() {
+        for (kind, worn) in [
+            (ItemKind::IronHelmet, 5_usize),
+            (ItemKind::IronChestplate, 6),
+            (ItemKind::IronLeggings, 7),
+            (ItemKind::IronBoots, 8),
+            (ItemKind::Shield, 45),
+        ] {
+            for from in [20_u16, 40] {
+                let mut inventory = Inventory::default();
+                let item = ItemStack::new(kind, 1);
+                *inventory.menu_mut().slot_mut(from).unwrap() = item.clone();
+                shift_click(&mut inventory, from);
+                let slots = inventory.menu().slots();
+                assert_eq!(slots[worn], item);
+                assert_eq!(slots[usize::from(from)], ItemStack::Empty);
+            }
+        }
+    }
+
+    #[test]
+    fn test_shift_click_keeps_worn_armor() {
+        let mut inventory = Inventory::default();
+        let worn = ItemStack::new(ItemKind::IronHelmet, 1);
+        let spare = ItemStack::new(ItemKind::DiamondHelmet, 1);
+        *inventory.menu_mut().slot_mut(5_usize).unwrap() = worn.clone();
+        *inventory.menu_mut().slot_mut(20_usize).unwrap() = spare.clone();
+        shift_click(&mut inventory, 20);
+        let slots = inventory.menu().slots();
+        assert_eq!(slots[5], worn);
+        assert_eq!(slots[36], spare);
+        assert_eq!(slots[20], ItemStack::Empty);
+    }
+
+    #[test]
+    fn test_shift_click_wears_only_one() {
+        let mut inventory = Inventory::default();
+        *inventory.menu_mut().slot_mut(20_usize).unwrap() =
+            ItemStack::new(ItemKind::CarvedPumpkin, 3);
+        shift_click(&mut inventory, 20);
+        let slots = inventory.menu().slots();
+        assert_eq!(slots[5], ItemStack::new(ItemKind::CarvedPumpkin, 1));
+        assert_eq!(slots[36], ItemStack::new(ItemKind::CarvedPumpkin, 2));
+    }
 }
