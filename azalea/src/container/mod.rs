@@ -28,6 +28,7 @@ use crate::{
         player::PlayerInventoryHandle,
     },
     error::MissingComponentError,
+    tick_broadcast::wait_for_broadcast,
 };
 
 pub struct ContainerPlugin;
@@ -167,7 +168,7 @@ impl Client {
 
         let mut ticks = self.get_tick_broadcaster();
         let mut elapsed_ticks = 0;
-        while ticks.recv().await.is_ok() {
+        while wait_for_broadcast(&mut ticks).await {
             if Some(elapsed_ticks) == timeout_ticks {
                 return Err(OpenContainerError::Timeout);
             }

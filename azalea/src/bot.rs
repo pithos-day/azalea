@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use azalea_client::mining::Mining;
+use azalea_client::mining::{Mining, MiningQueued};
 use azalea_core::{
     position::{BlockPos, Vec3},
     tick::GameTick,
@@ -23,6 +23,7 @@ use crate::{
         query::{With, Without},
         system::{Commands, Query},
     },
+    tick_broadcast::wait_for_broadcast,
 };
 
 #[derive(Clone, Default)]
@@ -134,9 +135,11 @@ impl Client {
         self.start_mining(position);
 
         let mut receiver = self.get_tick_broadcaster();
-        while receiver.recv().await.is_ok() {
+        while wait_for_broadcast(&mut receiver).await {
             let ecs = self.ecs.read();
-            if ecs.get::<Mining>(self.entity).is_none() {
+            // it's only queued until the tick after the event was handled
+            let is_queued = ecs.get::<MiningQueued>(self.entity).is_some();
+            if !is_queued && ecs.get::<Mining>(self.entity).is_none() {
                 break;
             }
         }
