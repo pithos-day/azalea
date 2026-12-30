@@ -1,6 +1,9 @@
-use azalea_client::interact::{EntityInteractEvent, StartUseItemEvent, pick::HitResultComponent};
+use azalea_client::interact::{
+    BlockStatePredictionHandler, EntityInteractEvent, StartUseItemEvent, pick::HitResultComponent,
+    place::UseItemOnEvent,
+};
 use azalea_core::{hit_result::HitResult, position::BlockPos};
-use azalea_protocol::packets::game::s_interact::InteractionHand;
+use azalea_protocol::packets::game::{s_interact::InteractionHand, s_use_item_on::BlockHit};
 use bevy_ecs::entity::Entity;
 
 use crate::{Client, client_impl::error::AzaleaResult};
@@ -26,6 +29,26 @@ impl Client {
             hand: InteractionHand::MainHand,
             force_block: Some(position),
         });
+    }
+
+    /// Right-click the given part of a block with the item in our main hand.
+    ///
+    /// Unlike [`Self::block_interact`], this happens immediately and lets you
+    /// choose where the block is clicked. See [`UseItemOnEvent`] for more
+    /// details.
+    pub fn use_item_on(&self, block_hit: BlockHit) {
+        self.ecs.write().trigger(UseItemOnEvent {
+            entity: self.entity,
+            hand: InteractionHand::MainHand,
+            block_hit,
+        });
+    }
+
+    /// Whether the server hasn't responded yet to us having placed or broken
+    /// this block, which means that it might still change back.
+    pub fn is_predicting_block(&self, pos: BlockPos) -> bool {
+        self.component::<BlockStatePredictionHandler>()
+            .is_ok_and(|handler| handler.is_predicting(pos))
     }
 
     /// Right-click an entity.

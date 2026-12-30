@@ -1,4 +1,5 @@
 pub mod pick;
+pub mod place;
 
 use std::collections::HashMap;
 
@@ -25,7 +26,8 @@ use azalea_physics::{
     collision_impl::entity_collisions::update_last_bounding_box,
 };
 use azalea_protocol::packets::game::{
-    ServerboundInteract, ServerboundPunch, ServerboundUseItem, s_interact::InteractionHand,
+    ServerboundInteract, ServerboundPunch, ServerboundUseItem,
+    s_interact::InteractionHand,
     s_use_item_on::{BlockHit, ServerboundUseItemOn},
 };
 use azalea_registry::item::{ItemComponentsExt, ItemStack, ItemStackData, components};
@@ -38,7 +40,10 @@ use super::mining::Mining;
 use crate::{
     attack::handle_attack_event,
     client_inventory::InventorySystems,
-    interact::pick::{HitResultComponent, update_hit_result_component},
+    interact::{
+        pick::{HitResultComponent, update_hit_result_component},
+        place::{UseItemOnEvent, handle_use_item_on},
+    },
     local_player::PermissionLevel,
     movement::MoveEventsSystems,
     packet::game::SendGamePacketEvent,
@@ -70,6 +75,7 @@ impl Plugin for InteractPlugin {
                 handle_start_use_item_queued.before(PhysicsSystems),
             )
             .add_observer(handle_entity_interact)
+            .add_observer(handle_use_item_on)
             .add_observer(handle_swing_arm_trigger);
     }
 }
@@ -129,6 +135,12 @@ impl BlockStatePredictionHandler {
                 is_confirmed: false,
                 player_pos,
             });
+    }
+
+    /// Whether the server hasn't responded yet to something that we did to this
+    /// block, which means that it might still change back.
+    pub fn is_predicting(&self, pos: BlockPos) -> bool {
+        self.server_state.contains_key(&pos)
     }
 
     /// Save this update as the correct server state so when the server sends a
@@ -307,8 +319,8 @@ pub fn handle_start_use_item_queued(
 
         match &hit_result {
             HitResult::Block(r) => {
-                let seq = prediction_handler.start_predicting();
                 if r.miss {
+                    let seq = prediction_handler.start_predicting();
                     commands.trigger(SendGamePacketEvent::new(
                         entity,
                         ServerboundUseItem {
@@ -319,18 +331,13 @@ pub fn handle_start_use_item_queued(
                         },
                     ));
                 } else {
-                    commands.trigger(SendGamePacketEvent::new(
+                    commands.trigger(UseItemOnEvent {
                         entity,
-                        ServerboundUseItemOn {
-                            hand: start_use_item.hand,
-                            block_hit: r.into(),
-                            seq,
-                        },
-                    ));
+                        hand: start_use_item.hand,
+                        block_hit: r.into(),
+                    });
                     // TODO: depending on the result of useItemOn, this might
                     // also need to send a SwingArmEvent.
-                    // basically, this TODO is for simulating block
-                    // interactions/placements on the client-side.
                 }
             }
             HitResult::Entity(r) => {

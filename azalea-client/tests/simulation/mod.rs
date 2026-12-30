@@ -14,6 +14,7 @@ mod mining;
 mod packet_order;
 mod packet_order_set_carried_item;
 mod physics;
+mod place_block;
 mod receive_start_config_packet;
 mod reply_to_ping_with_pong;
 mod set_health_before_login;
