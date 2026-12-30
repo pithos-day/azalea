@@ -10,7 +10,7 @@ use azalea_client::{
     mining::{Mining, MiningSystems, StartMiningBlockEvent},
 };
 use azalea_core::{position::Vec3, tick::GameTick};
-use azalea_entity::{Physics, Position, inventory::Inventory};
+use azalea_entity::{OnClimbable, Physics, Position, inventory::Inventory};
 use azalea_physics::{PhysicsSystems, get_block_pos_below_that_affects_movement};
 use azalea_world::{WorldName, Worlds};
 use bevy_app::{App, Plugin};
@@ -33,6 +33,7 @@ use crate::{
         execute::simulation::SimulatingPathState,
         moves::{ExecuteCtx, IsReachedCtx},
         player_pos_to_block_pos, start_block_pos,
+        world::is_block_state_standable,
     },
 };
 
@@ -125,13 +126,16 @@ pub fn check_node_reached(
         &mut ExecutingPath,
         &Position,
         &Physics,
+        Option<&OnClimbable>,
         &WorldName,
     )>,
     mut walk_events: MessageWriter<StartWalkEvent>,
     mut commands: Commands,
     worlds: Res<Worlds>,
 ) {
-    for (entity, mut pathfinder, mut executing_path, position, physics, world_name) in &mut query {
+    for (entity, mut pathfinder, mut executing_path, position, physics, on_climbable, world_name) in
+        &mut query
+    {
         let Some(world) = worlds.get(world_name) else {
             warn!("entity is pathfinding but not in a valid world");
             continue;
@@ -189,14 +193,29 @@ pub fn check_node_reached(
                     let x_predicted_offset = (x_difference_from_center + scaled_velocity.x).abs();
                     let z_predicted_offset = (z_difference_from_center + scaled_velocity.z).abs();
 
+                    // a partial path can end in the middle of a ladder or vine,
+                    // where we'll never be on the ground. if we didn't consider
+                    // it reached then we'd try to execute the last movement
+                    // forever.
+                    let is_hanging = !physics.on_ground()
+                        && on_climbable.is_some_and(|c| **c)
+                        && !is_block_state_standable(
+                            world
+                                .read()
+                                .chunks
+                                .get_block_state(movement.target.down(1))
+                                .unwrap_or(BlockState::AIR),
+                        );
+
                     // this is to make sure we don't fall off immediately after
                     // finishing the path
-                    (physics.on_ground() || physics.is_in_water())
-                        && player_pos_to_block_pos(**position) == movement.target
-                        // adding the delta like this isn't a perfect solution but it helps to make
-                        // sure we don't keep going if our delta is high
-                        && x_predicted_offset < 0.2
-                        && z_predicted_offset < 0.2
+                    player_pos_to_block_pos(**position) == movement.target
+                        && (is_hanging
+                            || (physics.on_ground() || physics.is_in_water())
+                                // adding the delta like this isn't a perfect solution but it
+                                // helps to make sure we don't keep going if our delta is high
+                                && x_predicted_offset < 0.2
+                                && z_predicted_offset < 0.2)
                 } else {
                     true
                 };
