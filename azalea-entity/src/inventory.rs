@@ -130,11 +130,10 @@ impl Inventory {
                 if let Some(slot_item) = slot_item
                     && let ItemStack::Present(carried) = &self.carried
                 {
-                    // minecraft also checks slot.may_place(carried) and
-                    // menu.can_drag_to(slot)
-                    // but they always return true so they're not relevant for
-                    // us
+                    // minecraft also checks menu.can_drag_to(slot), but it
+                    // always returns true in most cases
                     if can_item_quick_replace(slot_item, &self.carried, true)
+                        && self.menu().may_place(slot as usize, carried)
                         && (self.quick_craft_kind == QuickCraftKind::Right
                             || carried.count as usize > self.quick_craft_slots.len())
                     {
@@ -193,13 +192,10 @@ impl Inventory {
                             item_stack = &self.carried;
 
                             if slot.is_present()
-                                    && can_item_quick_replace(slot, item_stack, true)
-                                    // this always returns true in most cases
-                                    // && slot.may_place(item_stack)
-                                    && (
-                                        self.quick_craft_kind == QuickCraftKind::Middle
-                                        || item_stack.count()  >= self.quick_craft_slots.len() as i32
-                                    )
+                                && can_item_quick_replace(slot, item_stack, true)
+                                && self.menu().may_place(slot_index as usize, &carried)
+                                && (self.quick_craft_kind == QuickCraftKind::Middle
+                                    || item_stack.count() >= self.quick_craft_slots.len() as i32)
                             {
                                 break;
                             }
@@ -313,10 +309,7 @@ impl Inventory {
                                     self.carried =
                                         self.safe_insert(slot, self.carried.clone(), place_count);
                                 } else if carried.count
-                                    <= self
-                                        .menu()
-                                        .max_stack_size(slot)
-                                        .min(carried.kind.max_stack_size())
+                                    <= self.menu().max_stack_size(slot, &carried)
                                 {
                                     // swap slot_item and carried
                                     self.carried = slot_item.clone();
@@ -402,7 +395,8 @@ impl Inventory {
                         .expect("target slot was already checked to not be empty");
                     if self.menu().may_place(source_slot_index, target_item) {
                         // get the target_item but mutable
-                        let source_max_stack_size = self.menu().max_stack_size(source_slot_index);
+                        let source_max_stack_size =
+                            self.menu().max_stack_size(source_slot_index, target_item);
 
                         let target_slot = self.menu_mut().slot_mut(target_slot_index).unwrap();
                         let new_source_slot =
@@ -414,7 +408,8 @@ impl Inventory {
                         unreachable!("target slot is not empty but is not present");
                     };
                     if self.menu().may_place(source_slot_index, target_item) {
-                        let source_max_stack = self.menu().max_stack_size(source_slot_index);
+                        let source_max_stack =
+                            self.menu().max_stack_size(source_slot_index, target_item);
                         if target_slot.count() > source_max_stack {
                             // if there's more than the max stack size in the
                             // target slot
@@ -556,16 +551,20 @@ impl Inventory {
     }
 
     fn safe_insert(&mut self, slot: usize, src_item: ItemStack, take_count: i32) -> ItemStack {
-        let Some(slot_item) = self.menu_mut().slot_mut(slot) else {
-            return src_item;
-        };
         let ItemStack::Present(mut src_item) = src_item else {
             return src_item;
+        };
+        if !self.menu().may_place(slot, &src_item) {
+            return src_item.into();
+        }
+        let max_stack_size = self.menu().max_stack_size(slot, &src_item);
+        let Some(slot_item) = self.menu_mut().slot_mut(slot) else {
+            return src_item.into();
         };
 
         let take_count = cmp::min(
             cmp::min(take_count, src_item.count),
-            src_item.kind.max_stack_size() - slot_item.count(),
+            max_stack_size - slot_item.count(),
         );
         if take_count <= 0 {
             return src_item.into();
@@ -589,13 +588,9 @@ impl Inventory {
             return None;
         }
 
-        let menu = self.menu_mut();
-        if !menu.allow_modification(slot) {
-            return None;
-        }
-
-        let slot_item = menu.slot_mut(slot)?;
-        if limit < slot_item.count() {
+        let can_take_part = self.menu().allow_modification(slot);
+        let slot_item = self.menu_mut().slot_mut(slot)?;
+        if !can_take_part && limit < slot_item.count() {
             return None;
         }
 
@@ -729,7 +724,7 @@ mod tests {
         let new_slots = inventory.menu().slots();
         assert_eq!(&new_slots[0], &ItemStack::Empty);
         assert_eq!(
-            &new_slots[*Menu::CRAFTING_PLAYER_SLOTS.start()],
+            &new_slots[*Menu::CRAFTING_PLAYER_SLOTS.end()],
             &spruce_planks
         );
     }
@@ -874,5 +869,116 @@ mod tests {
         let slots = inventory.menu().slots();
         assert_eq!(slots[5], ItemStack::new(ItemKind::CarvedPumpkin, 1));
         assert_eq!(slots[36], ItemStack::new(ItemKind::CarvedPumpkin, 2));
+    }
+    fn open(menu: Menu) -> Inventory {
+        Inventory {
+            id: 1,
+            container_menu: Some(Box::new(menu)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_shift_click_from_chest_fills_last_slot_first() {
+        let mut inventory = chest_with(ItemStack::new(ItemKind::Stone, 5), ItemStack::Empty);
+        shift_click(&mut inventory, 0);
+        let last = *inventory.menu().player_slots_range().end();
+        let slots = inventory.menu().slots();
+        assert_eq!(slots[last], ItemStack::new(ItemKind::Stone, 5));
+        assert_eq!(slots[0], ItemStack::Empty);
+    }
+
+    #[test]
+    fn test_shift_click_into_almost_full_chest() {
+        let mut inventory = open(Menu::Generic9x1 {
+            contents: SlotList::new([(); 9].map(|_| ItemStack::new(ItemKind::Stone, 60))),
+            player: SlotList::default(),
+        });
+        *inventory.menu_mut().slot_mut(9_usize).unwrap() = ItemStack::new(ItemKind::Stone, 40);
+        shift_click(&mut inventory, 9);
+        let slots = inventory.menu().slots();
+        assert!(slots[..9].iter().all(|slot| slot.count() == 64));
+        // the rest stays where it was
+        assert_eq!(slots[9], ItemStack::new(ItemKind::Stone, 4));
+        assert!(slots[10..].iter().all(ItemStack::is_empty));
+    }
+
+    #[test]
+    fn test_shift_click_into_furnace() {
+        for (kind, to) in [
+            (ItemKind::RawIron, Menu::FURNACE_INGREDIENT_SLOT),
+            (ItemKind::OakLog, Menu::FURNACE_INGREDIENT_SLOT),
+            (ItemKind::Coal, Menu::FURNACE_FUEL_SLOT),
+            (ItemKind::OakPlanks, Menu::FURNACE_FUEL_SLOT),
+        ] {
+            let mut inventory = open(Menu::Furnace {
+                ingredient: ItemStack::Empty,
+                fuel: ItemStack::Empty,
+                result: ItemStack::Empty,
+                player: SlotList::default(),
+            });
+            let item = ItemStack::new(kind, 8);
+            *inventory.menu_mut().slot_mut(10_usize).unwrap() = item.clone();
+            shift_click(&mut inventory, 10);
+            assert_eq!(inventory.menu().slot(to), Some(&item), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn test_cannot_put_into_wrong_slot() {
+        let mut inventory = open(Menu::Furnace {
+            ingredient: ItemStack::Empty,
+            fuel: ItemStack::Empty,
+            result: ItemStack::Empty,
+            player: SlotList::default(),
+        });
+        let stone = ItemStack::new(ItemKind::Stone, 8);
+        inventory.carried = stone.clone();
+        for slot in [Menu::FURNACE_FUEL_SLOT, Menu::FURNACE_RESULT_SLOT] {
+            inventory.simulate_click(
+                &ClickOperation::left_click(slot),
+                &PlayerAbilities::default(),
+            );
+            assert_eq!(inventory.carried, stone);
+            assert_eq!(inventory.menu().slot(slot), Some(&ItemStack::Empty));
+        }
+    }
+
+    #[test]
+    fn test_take_result() {
+        let iron = ItemStack::new(ItemKind::IronIngot, 8);
+        let mut inventory = open(Menu::Furnace {
+            ingredient: ItemStack::Empty,
+            fuel: ItemStack::Empty,
+            result: iron.clone(),
+            player: SlotList::default(),
+        });
+        inventory.simulate_click(
+            &ClickOperation::left_click(Menu::FURNACE_RESULT_SLOT),
+            &PlayerAbilities::default(),
+        );
+        assert_eq!(inventory.carried, iron);
+        assert_eq!(
+            inventory.menu().slot(Menu::FURNACE_RESULT_SLOT),
+            Some(&ItemStack::Empty)
+        );
+    }
+
+    #[test]
+    fn test_enchanting_table_takes_one_item() {
+        let mut inventory = open(Menu::Enchantment {
+            item: ItemStack::Empty,
+            lapis: ItemStack::Empty,
+            player: SlotList::default(),
+        });
+        *inventory.menu_mut().slot_mut(5_usize).unwrap() = ItemStack::new(ItemKind::Book, 3);
+        *inventory.menu_mut().slot_mut(6_usize).unwrap() = ItemStack::new(ItemKind::LapisLazuli, 9);
+        shift_click(&mut inventory, 5);
+        shift_click(&mut inventory, 6);
+        let slots = inventory.menu().slots();
+        assert_eq!(slots[0], ItemStack::new(ItemKind::Book, 1));
+        assert_eq!(slots[1], ItemStack::new(ItemKind::LapisLazuli, 9));
+        assert_eq!(slots[5], ItemStack::new(ItemKind::Book, 2));
+        assert_eq!(slots[6], ItemStack::Empty);
     }
 }

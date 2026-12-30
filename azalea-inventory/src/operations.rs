@@ -1,9 +1,17 @@
 use std::ops::RangeInclusive;
 
 use azalea_buf::AzBuf;
-use azalea_registry::item::{
-    ItemComponentsExt, ItemStack, ItemStackData,
-    components::{EquipmentSlot, Equippable},
+use azalea_registry::{
+    builtin::ItemKind,
+    holder::{default::VANILLA_TAGS, tags::key::TagKey},
+    item::{
+        ItemComponentsExt, ItemStack, ItemStackData,
+        components::{
+            BrewingFuel, CookingFuel, Damage, Enchantments, EquipmentSlot, Equippable, MapId,
+            MaxDamage, StoredEnchantments, Unbreakable,
+        },
+    },
+    tags,
 };
 
 use crate::{
@@ -12,9 +20,8 @@ use crate::{
     EnchantmentMenuLocation, FurnaceMenuLocation, Generic3x3MenuLocation, Generic9x1MenuLocation,
     Generic9x2MenuLocation, Generic9x3MenuLocation, Generic9x4MenuLocation, Generic9x5MenuLocation,
     Generic9x6MenuLocation, GrindstoneMenuLocation, HopperMenuLocation, JukeboxMenuLocation,
-    LecternMenuLocation, LoomMenuLocation, Menu, MenuLocation, MerchantMenuLocation, Player,
-    PlayerMenuLocation, ShulkerBoxMenuLocation, SmithingMenuLocation, SmokerMenuLocation,
-    StonecutterMenuLocation,
+    LoomMenuLocation, Menu, MenuLocation, MerchantMenuLocation, Player, PlayerMenuLocation,
+    ShulkerBoxMenuLocation, SmithingMenuLocation, SmokerMenuLocation, StonecutterMenuLocation,
 };
 
 /// A type of click in a Minecraft inventory.
@@ -326,258 +333,271 @@ impl Menu {
     }
 
     fn quick_move_stack_result(&mut self, slot_index: usize) -> bool {
-        let slot_location = self
+        self.quick_move_targets(slot_index)
+            .into_iter()
+            .any(|target| self.try_move_item_to_slots(slot_index, target))
+    }
+
+    /// Where the item in the slot goes when it's shift-clicked.
+    ///
+    /// The item goes to the first of these that has any room for it.
+    fn quick_move_targets(&self, slot_index: usize) -> Vec<QuickMoveTarget> {
+        let Some(item) = self.slot(slot_index).and_then(ItemStack::as_present) else {
+            return vec![];
+        };
+        let location = self
             .location_for_slot(slot_index)
             .expect("we just checked to make sure the slot is Some above, so this shouldn't be able to error");
 
-        let mut to_player_slots =
-            || self.try_move_item_to_slots(slot_index, self.player_slots_range());
-
-        match slot_location {
-            MenuLocation::Player(l) => match l {
-                PlayerMenuLocation::CraftResult => {
-                    self.try_move_item_to_slots(slot_index, Player::INVENTORY_SLOTS)
-                }
-                PlayerMenuLocation::Craft => {
-                    self.try_move_item_to_slots(slot_index, Player::INVENTORY_SLOTS)
-                }
-                PlayerMenuLocation::Armor => {
-                    self.try_move_item_to_slots(slot_index, Player::INVENTORY_SLOTS)
-                }
-                PlayerMenuLocation::Inventory | PlayerMenuLocation::Offhand => {
-                    if let Some(worn) = self.slot(slot_index).and_then(worn_slot)
-                        && self.slot(worn).is_some_and(ItemStack::is_empty)
-                    {
-                        self.try_move_item_to_slots(slot_index, worn..=worn)
-                    } else if l == PlayerMenuLocation::Offhand {
-                        self.try_move_item_to_slots(slot_index, Player::INVENTORY_SLOTS)
-                    } else if Player::is_hotbar_slot(slot_index) {
-                        // shift-clicking in hotbar moves to inventory, and vice
-                        // versa
-                        self.try_move_item_to_slots(
-                            slot_index,
-                            Player::INVENTORY_WITHOUT_HOTBAR_SLOTS,
-                        )
-                    } else {
-                        self.try_move_item_to_slots(slot_index, Player::HOTBAR_SLOTS)
-                    }
-                }
-            },
-            MenuLocation::Generic9x1(l) => match l {
-                Generic9x1MenuLocation::Contents => to_player_slots(),
-                Generic9x1MenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::GENERIC9X1_CONTENTS_SLOTS,
-                ),
-            },
-            MenuLocation::Generic9x2(l) => match l {
-                Generic9x2MenuLocation::Contents => to_player_slots(),
-                Generic9x2MenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::GENERIC9X2_CONTENTS_SLOTS,
-                ),
-            },
-            MenuLocation::Generic9x3(l) => match l {
-                Generic9x3MenuLocation::Contents => to_player_slots(),
-                Generic9x3MenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::GENERIC9X3_CONTENTS_SLOTS,
-                ),
-            },
-            MenuLocation::Generic9x4(l) => match l {
-                Generic9x4MenuLocation::Contents => to_player_slots(),
-                Generic9x4MenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::GENERIC9X4_CONTENTS_SLOTS,
-                ),
-            },
-            MenuLocation::Generic9x5(l) => match l {
-                Generic9x5MenuLocation::Contents => to_player_slots(),
-                Generic9x5MenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::GENERIC9X5_CONTENTS_SLOTS,
-                ),
-            },
-            MenuLocation::Generic9x6(l) => match l {
-                Generic9x6MenuLocation::Contents => to_player_slots(),
-                Generic9x6MenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::GENERIC9X6_CONTENTS_SLOTS,
-                ),
-            },
-            MenuLocation::Generic3x3(l) => match l {
-                Generic3x3MenuLocation::Contents => to_player_slots(),
-                Generic3x3MenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::GENERIC3X3_CONTENTS_SLOTS,
-                ),
-            },
-            MenuLocation::Crafter3x3(l) => match l {
-                Crafter3x3MenuLocation::Contents => to_player_slots(),
-                Crafter3x3MenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::GENERIC3X3_CONTENTS_SLOTS,
-                ),
-            },
-            MenuLocation::Anvil(l) => match l {
-                AnvilMenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::ANVIL_FIRST_SLOT..=Menu::ANVIL_SECOND_SLOT,
-                ),
-                _ => to_player_slots(),
-            },
-            MenuLocation::Beacon(l) => match l {
-                BeaconMenuLocation::Payment => to_player_slots(),
-                BeaconMenuLocation::Player => self.try_move_item_to_slots(
-                    slot_index,
-                    Menu::BEACON_PAYMENT_SLOT..=Menu::BEACON_PAYMENT_SLOT,
-                ),
-            },
-            MenuLocation::BlastFurnace(l) => match l {
-                BlastFurnaceMenuLocation::Player => self.try_move_item_to_slots(
-                    slot_index,
-                    Menu::BLAST_FURNACE_INGREDIENT_SLOT..=Menu::BLAST_FURNACE_FUEL_SLOT,
-                ),
-                _ => to_player_slots(),
-            },
-            MenuLocation::BrewingStand(l) => match l {
-                BrewingStandMenuLocation::Player => self.try_move_item_to_slots(
-                    slot_index,
-                    *Menu::BREWING_STAND_BOTTLES_SLOTS.start()
-                        ..=Menu::BREWING_STAND_INGREDIENT_SLOT,
-                ),
-                _ => to_player_slots(),
-            },
-            MenuLocation::Crafting(l) => match l {
-                CraftingMenuLocation::Player => self
-                    .try_move_item_to_slots_or_toggle_hotbar(slot_index, Menu::CRAFTING_GRID_SLOTS),
-                _ => to_player_slots(),
-            },
-            MenuLocation::Enchantment(l) => match l {
-                EnchantmentMenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::ENCHANTMENT_ITEM_SLOT..=Menu::ENCHANTMENT_LAPIS_SLOT,
-                ),
-                _ => to_player_slots(),
-            },
-            MenuLocation::Furnace(l) => match l {
-                FurnaceMenuLocation::Player => self.try_move_item_to_slots(
-                    slot_index,
-                    Menu::FURNACE_INGREDIENT_SLOT..=Menu::FURNACE_FUEL_SLOT,
-                ),
-                _ => to_player_slots(),
-            },
-            MenuLocation::Grindstone(l) => match l {
-                GrindstoneMenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::GRINDSTONE_INPUT_SLOT..=Menu::GRINDSTONE_ADDITIONAL_SLOT,
-                ),
-                _ => to_player_slots(),
-            },
-            MenuLocation::Hopper(l) => match l {
-                HopperMenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::HOPPER_CONTENTS_SLOTS,
-                ),
-                _ => to_player_slots(),
-            },
-            MenuLocation::Lectern(l) => match l {
-                LecternMenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::LECTERN_BOOK_SLOT..=Menu::LECTERN_BOOK_SLOT,
-                ),
-                _ => to_player_slots(),
-            },
-            MenuLocation::Loom(l) => match l {
-                LoomMenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::LOOM_BANNER_SLOT..=Menu::LOOM_PATTERN_SLOT,
-                ),
-                _ => to_player_slots(),
-            },
-            MenuLocation::Merchant(l) => match l {
-                MerchantMenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::MERCHANT_PAYMENTS_SLOTS,
-                ),
-                _ => to_player_slots(),
-            },
-            MenuLocation::ShulkerBox(l) => match l {
-                ShulkerBoxMenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::SHULKER_BOX_CONTENTS_SLOTS,
-                ),
-                _ => to_player_slots(),
-            },
-            MenuLocation::Smithing(l) => match l {
-                SmithingMenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::SMITHING_TEMPLATE_SLOT..=Menu::SMITHING_ADDITIONAL_SLOT,
-                ),
-                _ => to_player_slots(),
-            },
-            MenuLocation::Smoker(l) => match l {
-                SmokerMenuLocation::Player => self.try_move_item_to_slots(
-                    slot_index,
-                    Menu::SMOKER_INGREDIENT_SLOT..=Menu::SMOKER_FUEL_SLOT,
-                ),
-                _ => to_player_slots(),
-            },
-            MenuLocation::CartographyTable(l) => match l {
-                CartographyTableMenuLocation::Player => self
-                    .try_move_item_to_slots_or_toggle_hotbar(
-                        slot_index,
-                        Menu::CARTOGRAPHY_TABLE_MAP_SLOT..=Menu::CARTOGRAPHY_TABLE_ADDITIONAL_SLOT,
-                    ),
-                _ => to_player_slots(),
-            },
-            MenuLocation::Stonecutter(l) => match l {
-                StonecutterMenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::STONECUTTER_INPUT_SLOT..=Menu::STONECUTTER_INPUT_SLOT,
-                ),
-                _ => to_player_slots(),
-            },
-            MenuLocation::Jukebox(l) => match l {
-                JukeboxMenuLocation::Player => self.try_move_item_to_slots_or_toggle_hotbar(
-                    slot_index,
-                    Menu::JUKEBOX_CONTENTS_SLOT..=Menu::JUKEBOX_CONTENTS_SLOT,
-                ),
-                _ => to_player_slots(),
-            },
-        }
-    }
-
-    fn try_move_item_to_slots_or_toggle_hotbar(
-        &mut self,
-        slot_index: usize,
-        target_slot_indices: RangeInclusive<usize>,
-    ) -> bool {
-        if self.try_move_item_to_slots(slot_index, target_slot_indices) {
-            return true;
-        }
-        self.try_move_item_to_slots(
-            slot_index,
-            if self.is_hotbar_slot(slot_index) {
+        let to_player = || vec![forwards(self.player_slots_range())];
+        let to_player_backwards = || vec![backwards(self.player_slots_range())];
+        // shift-clicking in hotbar moves to inventory, and vice versa
+        let toggle_hotbar = || {
+            forwards(if self.is_hotbar_slot(slot_index) {
                 self.player_slots_without_hotbar_range()
             } else {
                 self.hotbar_slots_range()
+            })
+        };
+        let is_empty = |slot: usize| self.slot(slot).is_some_and(ItemStack::is_empty);
+        // the slots that are meant for this item, or to the other part of the
+        // inventory if there aren't any
+        let to_fitting = |slots: RangeInclusive<usize>| {
+            let fitting = slots
+                .into_iter()
+                .find(|slot| self.may_place(*slot, item))
+                .map(|slot| forwards(slot..=slot));
+            vec![fitting.unwrap_or_else(toggle_hotbar)]
+        };
+
+        match location {
+            MenuLocation::Player(l) => match l {
+                PlayerMenuLocation::CraftResult => vec![backwards(Player::INVENTORY_SLOTS)],
+                PlayerMenuLocation::Craft | PlayerMenuLocation::Armor => {
+                    vec![forwards(Player::INVENTORY_SLOTS)]
+                }
+                PlayerMenuLocation::Inventory | PlayerMenuLocation::Offhand => {
+                    if let Some(worn) = worn_slot(item).filter(|slot| is_empty(*slot)) {
+                        vec![forwards(worn..=worn)]
+                    } else if l == PlayerMenuLocation::Offhand {
+                        vec![forwards(Player::INVENTORY_SLOTS)]
+                    } else if Player::is_hotbar_slot(slot_index) {
+                        vec![forwards(Player::INVENTORY_WITHOUT_HOTBAR_SLOTS)]
+                    } else {
+                        vec![forwards(Player::HOTBAR_SLOTS)]
+                    }
+                }
             },
-        )
+
+            MenuLocation::Generic9x1(Generic9x1MenuLocation::Contents)
+            | MenuLocation::Generic9x2(Generic9x2MenuLocation::Contents)
+            | MenuLocation::Generic9x3(Generic9x3MenuLocation::Contents)
+            | MenuLocation::Generic9x4(Generic9x4MenuLocation::Contents)
+            | MenuLocation::Generic9x5(Generic9x5MenuLocation::Contents)
+            | MenuLocation::Generic9x6(Generic9x6MenuLocation::Contents)
+            | MenuLocation::Generic3x3(Generic3x3MenuLocation::Contents)
+            | MenuLocation::Crafter3x3(Crafter3x3MenuLocation::Contents)
+            | MenuLocation::Hopper(HopperMenuLocation::Contents)
+            | MenuLocation::ShulkerBox(ShulkerBoxMenuLocation::Contents)
+            | MenuLocation::Jukebox(JukeboxMenuLocation::Contents) => to_player_backwards(),
+            MenuLocation::Generic9x1(Generic9x1MenuLocation::Player)
+            | MenuLocation::Generic9x2(Generic9x2MenuLocation::Player)
+            | MenuLocation::Generic9x3(Generic9x3MenuLocation::Player)
+            | MenuLocation::Generic9x4(Generic9x4MenuLocation::Player)
+            | MenuLocation::Generic9x5(Generic9x5MenuLocation::Player)
+            | MenuLocation::Generic9x6(Generic9x6MenuLocation::Player)
+            | MenuLocation::Generic3x3(Generic3x3MenuLocation::Player)
+            | MenuLocation::Crafter3x3(Crafter3x3MenuLocation::Player)
+            | MenuLocation::Hopper(HopperMenuLocation::Player)
+            | MenuLocation::ShulkerBox(ShulkerBoxMenuLocation::Player)
+            | MenuLocation::Jukebox(JukeboxMenuLocation::Player) => {
+                vec![forwards(0..=*self.player_slots_range().start() - 1)]
+            }
+            // the book can't be moved by clicking on it
+            MenuLocation::Lectern(_) => vec![],
+
+            MenuLocation::Anvil(l) => match l {
+                AnvilMenuLocation::Result => to_player_backwards(),
+                AnvilMenuLocation::First | AnvilMenuLocation::Second => to_player(),
+                AnvilMenuLocation::Player => {
+                    vec![forwards(Menu::ANVIL_FIRST_SLOT..=Menu::ANVIL_SECOND_SLOT)]
+                }
+            },
+            // the server knows which items are used for smithing, but we don't
+            MenuLocation::Smithing(l) => match l {
+                SmithingMenuLocation::Result => to_player_backwards(),
+                SmithingMenuLocation::Player => vec![
+                    forwards(Menu::SMITHING_TEMPLATE_SLOT..=Menu::SMITHING_ADDITIONAL_SLOT),
+                    toggle_hotbar(),
+                ],
+                _ => to_player(),
+            },
+            MenuLocation::Beacon(l) => match l {
+                BeaconMenuLocation::Payment => to_player_backwards(),
+                BeaconMenuLocation::Player => {
+                    let slot = Menu::BEACON_PAYMENT_SLOT;
+                    if is_empty(slot) && self.may_place(slot, item) && item.count == 1 {
+                        vec![forwards(slot..=slot)]
+                    } else {
+                        vec![toggle_hotbar()]
+                    }
+                }
+            },
+            MenuLocation::BlastFurnace(l) => match l {
+                BlastFurnaceMenuLocation::Result => to_player_backwards(),
+                BlastFurnaceMenuLocation::Player => vec![forwards(furnace_slot(item))],
+                _ => to_player(),
+            },
+            MenuLocation::Furnace(l) => match l {
+                FurnaceMenuLocation::Result => to_player_backwards(),
+                FurnaceMenuLocation::Player => vec![forwards(furnace_slot(item))],
+                _ => to_player(),
+            },
+            MenuLocation::Smoker(l) => match l {
+                SmokerMenuLocation::Result => to_player_backwards(),
+                SmokerMenuLocation::Player => vec![forwards(furnace_slot(item))],
+                _ => to_player(),
+            },
+            MenuLocation::BrewingStand(l) => match l {
+                BrewingStandMenuLocation::Player => {
+                    let ingredient = Menu::BREWING_STAND_INGREDIENT_SLOT;
+                    let fuel = Menu::BREWING_STAND_FUEL_SLOT;
+                    if self.may_place(fuel, item) {
+                        vec![forwards(fuel..=fuel), forwards(ingredient..=ingredient)]
+                    } else if is_bottle(item) {
+                        vec![forwards(Menu::BREWING_STAND_BOTTLES_SLOTS)]
+                    } else {
+                        vec![forwards(ingredient..=ingredient), toggle_hotbar()]
+                    }
+                }
+                _ => to_player_backwards(),
+            },
+            MenuLocation::Crafting(l) => match l {
+                CraftingMenuLocation::Result => to_player_backwards(),
+                CraftingMenuLocation::Grid => to_player(),
+                CraftingMenuLocation::Player => {
+                    vec![forwards(Menu::CRAFTING_GRID_SLOTS), toggle_hotbar()]
+                }
+            },
+            MenuLocation::Enchantment(l) => match l {
+                EnchantmentMenuLocation::Player => {
+                    let lapis = Menu::ENCHANTMENT_LAPIS_SLOT;
+                    let slot = if self.may_place(lapis, item) {
+                        lapis
+                    } else {
+                        Menu::ENCHANTMENT_ITEM_SLOT
+                    };
+                    vec![forwards(slot..=slot)]
+                }
+                _ => to_player_backwards(),
+            },
+            MenuLocation::Grindstone(l) => match l {
+                GrindstoneMenuLocation::Result => to_player_backwards(),
+                GrindstoneMenuLocation::Player => {
+                    let slots = Menu::GRINDSTONE_INPUT_SLOT..=Menu::GRINDSTONE_ADDITIONAL_SLOT;
+                    if slots.clone().any(is_empty) {
+                        vec![forwards(slots)]
+                    } else {
+                        vec![toggle_hotbar()]
+                    }
+                }
+                _ => to_player(),
+            },
+            MenuLocation::Loom(l) => match l {
+                LoomMenuLocation::Result => to_player_backwards(),
+                LoomMenuLocation::Player => {
+                    to_fitting(Menu::LOOM_BANNER_SLOT..=Menu::LOOM_PATTERN_SLOT)
+                }
+                _ => to_player(),
+            },
+            MenuLocation::Merchant(l) => match l {
+                MerchantMenuLocation::Result => to_player_backwards(),
+                MerchantMenuLocation::Player => vec![toggle_hotbar()],
+                MerchantMenuLocation::Payments => to_player(),
+            },
+            MenuLocation::CartographyTable(l) => match l {
+                CartographyTableMenuLocation::Result => to_player_backwards(),
+                CartographyTableMenuLocation::Player => to_fitting(
+                    Menu::CARTOGRAPHY_TABLE_MAP_SLOT..=Menu::CARTOGRAPHY_TABLE_ADDITIONAL_SLOT,
+                ),
+                _ => to_player(),
+            },
+            // the server knows which items can be cut, but we don't
+            MenuLocation::Stonecutter(l) => match l {
+                StonecutterMenuLocation::Result => to_player_backwards(),
+                StonecutterMenuLocation::Input => to_player(),
+                StonecutterMenuLocation::Player => vec![
+                    forwards(Menu::STONECUTTER_INPUT_SLOT..=Menu::STONECUTTER_INPUT_SLOT),
+                    toggle_hotbar(),
+                ],
+            },
+        }
     }
 
-    /// Whether the given item could be placed in this menu.
+    /// Whether the given item could be placed in this slot.
     ///
-    /// TODO: right now this always returns true
-    pub fn may_place(&self, _target_slot_index: usize, _item: &ItemStackData) -> bool {
-        true
+    /// This is based on what's visible to the client, so it's also `true` for
+    /// slots where only the server knows which items are allowed, like the
+    /// ones in smithing tables.
+    pub fn may_place(&self, target_slot_index: usize, item: &ItemStackData) -> bool {
+        use MenuLocation as M;
+        let Some(location) = self.location_for_slot(target_slot_index) else {
+            return false;
+        };
+        let is_in = |tag: &TagKey<ItemKind>| VANILLA_TAGS[tag].contains(&item.kind);
+        match location {
+            M::Player(PlayerMenuLocation::CraftResult)
+            | M::Anvil(AnvilMenuLocation::Result)
+            | M::BlastFurnace(BlastFurnaceMenuLocation::Result)
+            | M::CartographyTable(CartographyTableMenuLocation::Result)
+            | M::Crafting(CraftingMenuLocation::Result)
+            | M::Furnace(FurnaceMenuLocation::Result)
+            | M::Grindstone(GrindstoneMenuLocation::Result)
+            | M::Loom(LoomMenuLocation::Result)
+            | M::Merchant(MerchantMenuLocation::Result)
+            | M::Smithing(SmithingMenuLocation::Result)
+            | M::Smoker(SmokerMenuLocation::Result)
+            | M::Stonecutter(StonecutterMenuLocation::Result) => false,
+
+            M::Player(PlayerMenuLocation::Armor) => worn_slot(item) == Some(target_slot_index),
+            M::Beacon(BeaconMenuLocation::Payment) => is_in(tags::items::BEACON_PAYMENT_ITEMS),
+            M::BlastFurnace(BlastFurnaceMenuLocation::Fuel)
+            | M::Furnace(FurnaceMenuLocation::Fuel)
+            | M::Smoker(SmokerMenuLocation::Fuel) => {
+                item.get_component::<CookingFuel>().is_some() || item.kind == ItemKind::Bucket
+            }
+            M::BrewingStand(BrewingStandMenuLocation::Bottles) => is_bottle(item),
+            M::BrewingStand(BrewingStandMenuLocation::Fuel) => {
+                item.get_component::<BrewingFuel>().is_some()
+            }
+            M::Enchantment(EnchantmentMenuLocation::Lapis) => item.kind == ItemKind::LapisLazuli,
+            M::Grindstone(GrindstoneMenuLocation::Input | GrindstoneMenuLocation::Additional) => {
+                is_damageable(item) || has_enchantments(item)
+            }
+            M::Loom(LoomMenuLocation::Banner) => is_in(tags::items::BANNERS),
+            M::Loom(LoomMenuLocation::Dye) => is_in(tags::items::LOOM_DYES),
+            M::Loom(LoomMenuLocation::Pattern) => is_in(tags::items::LOOM_PATTERNS),
+            M::ShulkerBox(ShulkerBoxMenuLocation::Contents) => !is_in(tags::items::SHULKER_BOXES),
+            M::CartographyTable(CartographyTableMenuLocation::Map) => {
+                item.get_component::<MapId>().is_some()
+            }
+            M::CartographyTable(CartographyTableMenuLocation::Additional) => matches!(
+                item.kind,
+                ItemKind::Paper | ItemKind::Map | ItemKind::GlassPane
+            ),
+            _ => true,
+        }
     }
 
     /// Whether the item in the given slot could be clicked and picked up.
     ///
-    /// TODO: right now this always returns true
-    pub fn may_pickup(&self, _source_slot_index: usize) -> bool {
-        true
+    /// This doesn't check for the things that depend on more than what's in
+    /// the slots, like having enough levels to take the result of an anvil.
+    pub fn may_pickup(&self, source_slot_index: usize) -> bool {
+        match self.location_for_slot(source_slot_index) {
+            Some(MenuLocation::Lectern(_)) | None => false,
+            Some(_) => true,
+        }
     }
 
     /// Whether the item in the slot can be picked up and placed.
@@ -592,106 +612,112 @@ impl Menu {
             .is_some_and(|item| self.may_place(target_slot_index, item))
     }
 
-    /// Get the maximum number of items that can be placed in this slot.
-    pub fn max_stack_size(&self, target_slot_index: usize) -> i32 {
-        match self.location_for_slot(target_slot_index) {
-            Some(MenuLocation::Player(PlayerMenuLocation::Armor)) => 1,
-            _ => 64,
-        }
+    /// Get the maximum number of the item that can be placed in this slot.
+    pub fn max_stack_size(&self, target_slot_index: usize, item: &ItemStackData) -> i32 {
+        use MenuLocation as M;
+        let is_for_one = match self.location_for_slot(target_slot_index) {
+            Some(
+                M::Player(PlayerMenuLocation::Armor)
+                | M::Beacon(BeaconMenuLocation::Payment)
+                | M::BrewingStand(BrewingStandMenuLocation::Bottles)
+                | M::Enchantment(EnchantmentMenuLocation::Item),
+            ) => true,
+            Some(
+                M::BlastFurnace(BlastFurnaceMenuLocation::Fuel)
+                | M::Furnace(FurnaceMenuLocation::Fuel)
+                | M::Smoker(SmokerMenuLocation::Fuel),
+            ) => item.kind == ItemKind::Bucket,
+            _ => false,
+        };
+        if is_for_one { 1 } else { item.max_stack_size() }
     }
 
     /// Try moving an item to a set of slots in this menu.
+    ///
+    /// Like vanilla, this only fills up one empty slot at a time, so it might
+    /// have to be called again to move the rest.
     ///
     /// Returns whether any of the items were moved.
     fn try_move_item_to_slots(
         &mut self,
         item_slot_index: usize,
-        target_slot_indices: RangeInclusive<usize>,
+        QuickMoveTarget {
+            slots,
+            is_backwards,
+        }: QuickMoveTarget,
     ) -> bool {
-        let mut item_slot = self.slot(item_slot_index).unwrap().clone();
-        let original_count = item_slot.count();
+        let Some(mut item) = self
+            .slot(item_slot_index)
+            .and_then(ItemStack::as_present)
+            .cloned()
+        else {
+            return false;
+        };
+        let original_count = item.count;
+        let mut slots = slots.collect::<Vec<_>>();
+        if is_backwards {
+            slots.reverse();
+        }
 
         // first see if we can stack it with another item
-        if item_slot.kind().stackable() {
-            for target_slot_index in target_slot_indices.clone() {
-                self.move_item_to_slot_if_stackable(&mut item_slot, target_slot_index);
-                if item_slot.is_empty() {
-                    break;
+        if item.stackable() {
+            for &slot in &slots {
+                let limit = self.max_stack_size(slot, &item);
+                let Some(ItemStack::Present(target)) = self.slot_mut(slot) else {
+                    continue;
+                };
+                if target.is_same_item_and_components(&item) {
+                    let moved = item.count.min(limit - target.count).max(0);
+                    item.count -= moved;
+                    target.count += moved;
                 }
             }
         }
 
         // and if not then just try putting it in an empty slot
-        if item_slot.is_present() {
-            for target_slot_index in target_slot_indices {
-                self.move_item_to_slot_if_empty(&mut item_slot, target_slot_index);
-                if item_slot.is_empty() {
-                    break;
-                }
-            }
+        let empty_slot = slots.into_iter().find(|&slot| {
+            self.slot(slot).is_some_and(ItemStack::is_empty) && self.may_place(slot, &item)
+        });
+        if item.count > 0
+            && let Some(slot) = empty_slot
+        {
+            let limit = self.max_stack_size(slot, &item);
+            let moved = item.split(item.count.min(limit) as u32);
+            *self.slot_mut(slot).unwrap() = moved.into();
         }
 
-        let is_changed = item_slot.count() != original_count;
-        *self.slot_mut(item_slot_index).unwrap() = item_slot;
+        let is_changed = item.count != original_count;
+        *self.slot_mut(item_slot_index).unwrap() = if item.is_empty() {
+            ItemStack::Empty
+        } else {
+            item.into()
+        };
         is_changed
     }
+}
 
-    /// Merge this item slot into the target item slot, only if the target item
-    /// slot is present and the same item.
-    fn move_item_to_slot_if_stackable(
-        &mut self,
-        item_slot: &mut ItemStack,
-        target_slot_index: usize,
-    ) {
-        let ItemStack::Present(item) = item_slot else {
-            return;
-        };
-        let target_slot = self.slot(target_slot_index).unwrap();
-        if let ItemStack::Present(target_item) = target_slot
-            && self.may_place(target_slot_index, item)
-            && target_item.is_same_item_and_components(item)
-        {
-            let slot_item_limit = i32::min(
-                self.max_stack_size(target_slot_index),
-                item.kind.max_stack_size(),
-            );
-            let space = i32::max(slot_item_limit - target_item.count, 0);
-            let moved = i32::min(space, item.count);
-            item.count -= moved;
-
-            // get the target slot again but mut this time so we can update it
-            if let ItemStack::Present(target_item) = self.slot_mut(target_slot_index).unwrap() {
-                target_item.count += moved;
-            }
-
-            item_slot.update_empty();
-        }
+/// Some slots that an item might go to when it's shift-clicked.
+struct QuickMoveTarget {
+    slots: RangeInclusive<usize>,
+    /// Whether the last slots are filled first.
+    is_backwards: bool,
+}
+fn forwards(slots: RangeInclusive<usize>) -> QuickMoveTarget {
+    QuickMoveTarget {
+        slots,
+        is_backwards: false,
     }
-
-    fn move_item_to_slot_if_empty(
-        &mut self,
-        source_item: &mut ItemStack,
-        target_slot_index: usize,
-    ) {
-        let ItemStack::Present(source_item_data) = source_item else {
-            return;
-        };
-        let target_slot = self.slot(target_slot_index).unwrap();
-        if target_slot.is_empty() && self.may_place(target_slot_index, source_item_data) {
-            let slot_item_limit = self.max_stack_size(target_slot_index);
-            let new_target_slot_data =
-                source_item_data.split(i32::min(slot_item_limit, source_item_data.count) as u32);
-            source_item.update_empty();
-
-            let target_slot = self.slot_mut(target_slot_index).unwrap();
-            *target_slot = new_target_slot_data.into();
-        }
+}
+fn backwards(slots: RangeInclusive<usize>) -> QuickMoveTarget {
+    QuickMoveTarget {
+        slots,
+        is_backwards: true,
     }
 }
 
 /// The slot in the player's inventory menu where the item is worn or held in
 /// the offhand, or `None` if it can't be equipped by players.
-fn worn_slot(item: &ItemStack) -> Option<usize> {
+fn worn_slot(item: &ItemStackData) -> Option<usize> {
     let armor = *Player::ARMOR_SLOTS.start();
     match item.get_component::<Equippable>()?.slot {
         EquipmentSlot::Head => Some(armor),
@@ -701,4 +727,46 @@ fn worn_slot(item: &ItemStack) -> Option<usize> {
         EquipmentSlot::Offhand => Some(Player::OFFHAND_SLOT),
         EquipmentSlot::Mainhand | EquipmentSlot::Body | EquipmentSlot::Saddle => None,
     }
+}
+
+/// The slot of a furnace, blast furnace, or smoker that an item from the
+/// player's inventory goes to.
+///
+/// The server knows which items can be smelted, but we don't, so this assumes
+/// that logs are the only fuel that can also be smelted.
+fn furnace_slot(item: &ItemStackData) -> RangeInclusive<usize> {
+    let is_fuel = item.get_component::<CookingFuel>().is_some()
+        && !VANILLA_TAGS[tags::items::LOGS_THAT_BURN].contains(&item.kind);
+    let slot = if is_fuel {
+        Menu::FURNACE_FUEL_SLOT
+    } else {
+        Menu::FURNACE_INGREDIENT_SLOT
+    };
+    slot..=slot
+}
+
+fn is_bottle(item: &ItemStackData) -> bool {
+    matches!(
+        item.kind,
+        ItemKind::Potion
+            | ItemKind::SplashPotion
+            | ItemKind::LingeringPotion
+            | ItemKind::GlassBottle
+    )
+}
+
+// ItemStack.isDamageableItem
+fn is_damageable(item: &ItemStackData) -> bool {
+    item.get_component::<MaxDamage>().is_some()
+        && item.get_component::<Damage>().is_some()
+        && item.get_component::<Unbreakable>().is_none()
+}
+
+// EnchantmentHelper.hasAnyEnchantments
+fn has_enchantments(item: &ItemStackData) -> bool {
+    item.get_component::<Enchantments>()
+        .is_some_and(|e| !e.levels.is_empty())
+        || item
+            .get_component::<StoredEnchantments>()
+            .is_some_and(|e| !e.enchantments.is_empty())
 }
