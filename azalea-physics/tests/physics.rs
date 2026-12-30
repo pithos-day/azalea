@@ -618,3 +618,53 @@ fn test_push_overlapping_players() {
     assert!((x(a) + x(b) - 16.2).abs() < 0.02, "{} {}", x(a), x(b));
     assert_eq!(x(alone), 4.);
 }
+
+/// How far a player sinks in a second while they're in a waterfall that's next
+/// to the given block.
+fn sink_in_waterfall(wall: BlockState) -> f64 {
+    let mut app = make_test_app();
+    let world_lock = insert_overworld(&mut app);
+    let mut partial_world = PartialWorld::default();
+    partial_world.chunks.set(
+        &ChunkPos { x: 0, z: 0 },
+        Some(Chunk::default()),
+        &mut world_lock.write().chunks,
+    );
+    for y in 50..90 {
+        let world = world_lock.read();
+        let falling = azalea_block::blocks::Water {
+            level: WaterLevel::from(8),
+        };
+        world.set_block_state(BlockPos::new(8, y, 8), falling.into());
+        world.set_block_state(BlockPos::new(9, y, 8), wall);
+    }
+    let entity = app
+        .world_mut()
+        .spawn((
+            EntityBundle::new(
+                Uuid::nil(),
+                MinecraftEntityId(0),
+                Vec3::new(8.5, 80., 8.5),
+                EntityKind::Player,
+                WorldName::new("minecraft:overworld"),
+            ),
+            LocalEntity,
+            HasClientLoaded,
+        ))
+        .id();
+    for _ in 0..20 {
+        app.world_mut().run_schedule(GameTick);
+        app.update();
+    }
+    80. - app.world_mut().get::<Position>(entity).unwrap().y
+}
+
+#[test]
+fn test_waterfall_next_to_wall() {
+    let next_to_wall = sink_in_waterfall(azalea_block::blocks::Stone {}.into());
+    let in_the_open = sink_in_waterfall(BlockState::AIR);
+    // the velocity approaches (v - 0.014) * 0.8 - 0.005 = -0.081 instead of
+    // -0.025
+    assert!((1.2..1.6).contains(&next_to_wall), "{next_to_wall}");
+    assert!((0.3..0.5).contains(&in_the_open), "{in_the_open}");
+}
