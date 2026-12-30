@@ -111,19 +111,30 @@ fn solve_recipe(
     recipe_registry: &RegistryType<RecipeData>,
     tags: &TagContents,
 ) -> Result<ClickOperations, CraftingError> {
-    let result = result.into();
-    for candidate_result in result.into_iter(tags) {
-        let Some(recipe) = recipe_registry.get(candidate_result.into()) else {
-            continue;
-        };
-        let Ok(clicks) = clicks_to_craft_recipe(menu, tags, recipe) else {
-            continue;
-        };
+    let results = result.into().into_iter(tags).collect::<Box<[ItemKind]>>();
+    let named = results
+        .iter()
+        .filter_map(|&result| recipe_registry.get(result.into()));
+    // some items can be crafted in more than one way, like white wool which
+    // only has `white_wool_from_string` and `dye_white_wool`
+    let others = recipe_registry
+        .map
+        .values()
+        .filter(|recipe| crafting_result(recipe).is_some_and(|item| results.contains(&item)));
 
-        return Ok(clicks);
+    named
+        .chain(others)
+        .find_map(|recipe| clicks_to_craft_recipe(menu, tags, recipe).ok())
+        .ok_or(CraftingError::MissingIngredients)
+}
+
+/// The item that's made by a recipe that we know how to craft.
+fn crafting_result(recipe: &RecipeData) -> Option<ItemKind> {
+    match recipe {
+        RecipeData::CraftingShaped { result, .. }
+        | RecipeData::CraftingShapeless { result, .. } => Some(result.kind),
+        _ => None,
     }
-
-    Err(CraftingError::MissingIngredients)
 }
 
 impl CraftingHandleRef {
