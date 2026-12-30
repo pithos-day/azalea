@@ -15,11 +15,8 @@ pub struct FluidState {
     /// the two representations with [`to_or_from_legacy_fluid_level`].
     pub amount: u8,
 
-    /// Whether this fluid is at the max level and there's another fluid of the
-    /// same type above it.
-    ///
-    /// TODO: this is currently unused (always false), make this actually get
-    /// set (see FlowingFluid.getFlowing)
+    /// Whether this fluid is flowing down from the block above, like in a
+    /// waterfall.
     pub falling: bool,
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -38,6 +35,28 @@ impl FluidState {
         }
     }
 
+    /// Get the fluid for the `level` property of water and lava blocks.
+    fn from_legacy_level(kind: FluidKind, level: u8) -> Self {
+        // see LiquidBlock.getFluidState
+        let falling = level >= 8;
+        Self {
+            kind,
+            amount: if falling {
+                8
+            } else {
+                to_or_from_legacy_fluid_level(level)
+            },
+            falling,
+        }
+    }
+
+    /// The value of the `level` property that water and lava blocks have for
+    /// this fluid.
+    fn legacy_level(&self) -> u8 {
+        // see FlowingFluid.getLegacyLevel
+        to_or_from_legacy_fluid_level(self.amount) + if self.falling { 8 } else { 0 }
+    }
+
     /// A floating point number in between 0 and 1 representing the height (as a
     /// percentage of a full block) of the fluid.
     pub fn height(&self) -> f32 {
@@ -45,6 +64,11 @@ impl FluidState {
     }
     pub fn is_empty(&self) -> bool {
         self.amount == 0
+    }
+
+    /// Whether this is a source block, as opposed to flowing or falling.
+    pub fn is_source(&self) -> bool {
+        self.amount == 8 && !self.falling
     }
 
     pub fn affects_flow(&self, other: &FluidState) -> bool {
@@ -88,21 +112,13 @@ impl From<BlockState> for FluidState {
                 let level = state
                     .property::<crate::properties::WaterLevel>()
                     .expect("water block should always have WaterLevel");
-                return Self {
-                    kind: FluidKind::Water,
-                    amount: to_or_from_legacy_fluid_level(level as u8),
-                    falling: false,
-                };
+                return Self::from_legacy_level(FluidKind::Water, level as u8);
             }
             BlockKind::Lava => {
                 let level = state
                     .property::<crate::properties::LavaLevel>()
                     .expect("lava block should always have LavaLevel");
-                return Self {
-                    kind: FluidKind::Lava,
-                    amount: to_or_from_legacy_fluid_level(level as u8),
-                    falling: false,
-                };
+                return Self::from_legacy_level(FluidKind::Lava, level as u8);
             }
             BlockKind::BubbleColumn
             | BlockKind::Seagrass
@@ -131,14 +147,39 @@ pub fn to_or_from_legacy_fluid_level(level: u8) -> u8 {
 
 impl From<FluidState> for BlockState {
     fn from(state: FluidState) -> Self {
+        let level = state.legacy_level() as BlockStateIntegerRepr;
         match state.kind {
             FluidKind::Empty => BlockState::AIR,
             FluidKind::Water => BlockState::from(crate::blocks::Water {
-                level: crate::properties::WaterLevel::from(state.amount as BlockStateIntegerRepr),
+                level: crate::properties::WaterLevel::from(level),
             }),
             FluidKind::Lava => BlockState::from(crate::blocks::Lava {
-                level: crate::properties::LavaLevel::from(state.amount as BlockStateIntegerRepr),
+                level: crate::properties::LavaLevel::from(level),
             }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_levels_round_trip() {
+        for level in 0..=8 {
+            for block in [
+                BlockState::from(crate::blocks::Water {
+                    level: crate::properties::WaterLevel::from(level),
+                }),
+                BlockState::from(crate::blocks::Lava {
+                    level: crate::properties::LavaLevel::from(level),
+                }),
+            ] {
+                let fluid = FluidState::from(block);
+                assert_eq!(fluid.is_source(), level == 0);
+                assert_eq!(fluid.falling, level == 8);
+                assert_eq!(BlockState::from(fluid), block);
+            }
         }
     }
 }

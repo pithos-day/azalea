@@ -3,11 +3,17 @@ use azalea_block::{
     fluid_state::{FluidKind, FluidState},
 };
 use azalea_core::{
-    direction::Direction,
+    direction::{Axis, Direction},
+    math::EPSILON,
     position::{BlockPos, Vec3},
 };
 use azalea_entity::{HasClientLoaded, LocalEntity, Physics, Position};
-use azalea_registry::builtin::{BlockKind, EnvironmentAttribute};
+use azalea_physics_collision::BlockWithShape;
+use azalea_registry::{
+    builtin::{BlockKind, EnvironmentAttribute},
+    holder::default::VANILLA_TAGS,
+    tags,
+};
 use azalea_world::{World, WorldName, Worlds};
 use bevy_ecs::prelude::*;
 
@@ -260,7 +266,7 @@ pub fn get_fluid_flow(fluid: &FluidState, world: &World, pos: BlockPos) -> Vec3 
     flow.normalize()
 }
 
-// i don't really get what this is for
+// FlowingFluid.isSolidFace
 fn is_solid_face(
     fluid: &FluidState,
     world: &World,
@@ -283,21 +289,128 @@ fn is_solid_face(
     ) {
         return false;
     }
-    is_face_sturdy(block_state, world, adjacent_pos, direction)
+    is_face_sturdy(block_state, adjacent_pos, direction)
 }
 
-fn is_face_sturdy(
-    _block_state: BlockState,
-    _world: &World,
-    _pos: BlockPos,
-    _direction: Direction,
-) -> bool {
-    // TODO: this does a whole bunch of physics shape checks for waterlogged
-    // blocks that i honestly cannot be bothered to implement right now
+/// Whether the block completely covers the side of its position that's in the
+/// given direction.
+// BlockBehaviour.isFaceSturdy with SupportType.FULL
+fn is_face_sturdy(block_state: BlockState, pos: BlockPos, direction: Direction) -> bool {
+    let block = BlockKind::from(block_state);
+    // the blocks that override getBlockSupportShape
+    if VANILLA_TAGS[tags::blocks::LEAVES].contains(&block) {
+        return false;
+    }
+    if matches!(
+        block,
+        BlockKind::SoulSand | BlockKind::Mud | BlockKind::HoneyBlock
+    ) {
+        return true;
+    }
+    let shape = block_state.collision_shape(pos);
+    if shape.is_empty() {
+        return false;
+    }
 
-    // see BlockBehavior.isFaceSturdy in the decompiled minecraft source
+    // the axis that the direction is on, and the two axes along the face
+    let (axis, u, v) = match direction {
+        Direction::West | Direction::East => (Axis::X, Axis::Y, Axis::Z),
+        Direction::Down | Direction::Up => (Axis::Y, Axis::X, Axis::Z),
+        Direction::North | Direction::South => (Axis::Z, Axis::X, Axis::Y),
+    };
+    let is_positive = matches!(
+        direction,
+        Direction::East | Direction::Up | Direction::South
+    );
+    let mut touching = shape.to_aabbs();
+    touching.retain(|aabb| {
+        if is_positive {
+            aabb.max(&axis) > 1. - EPSILON
+        } else {
+            aabb.min(&axis) < EPSILON
+        }
+    });
+    // block shapes are aligned to pixels
+    let is_covered = |u_pixel: i32, v_pixel: i32| {
+        let (a, b) = (
+            (f64::from(u_pixel) + 0.5) / 16.,
+            (f64::from(v_pixel) + 0.5) / 16.,
+        );
+        touching.iter().any(|aabb| {
+            (aabb.min(&u)..aabb.max(&u)).contains(&a) && (aabb.min(&v)..aabb.max(&v)).contains(&b)
+        })
+    };
+    (0..16).all(|u| (0..16).all(|v| is_covered(u, v)))
+}
 
-    // also, this probably should be in a module other than fluids.rs
+#[cfg(test)]
+mod tests {
+    use azalea_block::{
+        BlockStateIntegerRepr, blocks,
+        properties::{FacingCardinal, SlabKind, StairShape, TopBottom, WaterLevel},
+    };
+    use azalea_core::position::ChunkPos;
+    use azalea_world::{Chunk, ChunkStorage, PartialChunkStorage};
 
-    false
+    use super::*;
+
+    const WATERFALL: BlockPos = BlockPos::new(8, 70, 8);
+
+    fn flow_next_to(neighbor: BlockState, level: BlockStateIntegerRepr) -> Vec3 {
+        let mut chunks = ChunkStorage::default();
+        let mut partial = PartialChunkStorage::default();
+        partial.set(&ChunkPos::new(0, 0), Some(Chunk::default()), &mut chunks);
+        let water = BlockState::from(blocks::Water {
+            level: WaterLevel::from(level),
+        });
+        chunks.set_block_state(WATERFALL, water);
+        chunks.set_block_state(WATERFALL.east(1), neighbor);
+        let world = World::from(chunks);
+        let fluid = world.get_fluid_state(WATERFALL).unwrap();
+        get_fluid_flow(&fluid, &world, WATERFALL)
+    }
+
+    #[test]
+    fn test_waterfall_pulls_down_next_to_wall() {
+        let stone = BlockState::from(blocks::Stone {});
+        assert_eq!(flow_next_to(stone, 8), Vec3::new(0., -1., 0.));
+        // not falling
+        assert_eq!(flow_next_to(stone, 0), Vec3::ZERO);
+        // nothing to flow along
+        assert_eq!(flow_next_to(BlockState::AIR, 8), Vec3::ZERO);
+        let ice = BlockState::from(blocks::Ice {});
+        assert_eq!(flow_next_to(ice, 8), Vec3::ZERO);
+    }
+
+    #[test]
+    fn test_is_face_sturdy() {
+        let stairs = BlockState::from(blocks::OakStairs {
+            facing: FacingCardinal::East,
+            half: TopBottom::Bottom,
+            shape: StairShape::Straight,
+            waterlogged: false,
+        });
+        let slab = BlockState::from(blocks::OakSlab {
+            kind: SlabKind::Bottom,
+            waterlogged: false,
+        });
+        for (state, direction, expected) in [
+            (stairs, Direction::East, true),
+            (stairs, Direction::West, false),
+            (stairs, Direction::Down, true),
+            (stairs, Direction::North, false),
+            (slab, Direction::Down, true),
+            (slab, Direction::Up, false),
+            (slab, Direction::East, false),
+            (BlockKind::SoulSand.into(), Direction::Up, true),
+            (BlockKind::OakLeaves.into(), Direction::East, false),
+            (BlockState::AIR, Direction::East, false),
+        ] {
+            assert_eq!(
+                is_face_sturdy(state, WATERFALL, direction),
+                expected,
+                "{state:?} {direction:?}"
+            );
+        }
+    }
 }
