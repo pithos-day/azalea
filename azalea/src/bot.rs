@@ -1,12 +1,12 @@
 use std::f64::consts::PI;
 
-use azalea_client::mining::{Mining, MiningQueued};
+use azalea_client::mining::{Mining, MiningQueued, StopMiningBlockEvent};
 use azalea_core::{
     position::{BlockPos, Vec3},
     tick::GameTick,
 };
 use azalea_entity::{
-    Jumping, LocalEntity, LookDirection, Position, clamp_look_direction,
+    Attributes, Jumping, LocalEntity, LookDirection, OnClimbable, Physics, Position, clamp_look_direction,
     dimensions::EntityDimensions, metadata::Player, update_dimensions,
 };
 use azalea_physics::PhysicsSystems;
@@ -129,19 +129,92 @@ impl Client {
     }
 
     /// Look at the center of a block and mine it.
+    ///
+    /// While hanging on a ladder or vines, the client sneaks so it doesn't
+    /// slide down. If the block gets out of reach anyway, mining is aborted and
+    /// the block stays.
     pub async fn mine(&self, position: BlockPos) {
+        let mut hold = Hold {
+            client: self,
+            is_holding: false,
+        };
         self.look_at(position.center());
         self.wait_updates(1).await;
         self.start_mining(position);
 
         let mut receiver = self.get_tick_broadcaster();
         while wait_for_broadcast(&mut receiver).await {
-            let ecs = self.ecs.read();
-            // it's only queued until the tick after the event was handled
-            let is_queued = ecs.get::<MiningQueued>(self.entity).is_some();
-            if !is_queued && ecs.get::<Mining>(self.entity).is_none() {
+            let (is_queued, is_mining, is_hanging) = {
+                let ecs = self.ecs.read();
+                let is_on_ground = ecs
+                    .get::<Physics>(self.entity)
+                    .is_some_and(|physics| physics.on_ground());
+                (
+                    // it's only queued until the tick after the event was handled
+                    ecs.get::<MiningQueued>(self.entity).is_some(),
+                    ecs.get::<Mining>(self.entity).is_some(),
+                    !is_on_ground
+                        && ecs
+                            .get::<OnClimbable>(self.entity)
+                            .is_some_and(|on_climbable| **on_climbable),
+                )
+            };
+            if !is_queued && !is_mining {
                 break;
             }
+            if is_mining && !self.can_reach_to_mine(position) {
+                // the server would refuse it, and we'd think that it's broken until then
+                self.ecs.write().write_message(StopMiningBlockEvent {
+                    entity: self.entity,
+                });
+                self.wait_ticks(1).await;
+                break;
+            }
+            if is_hanging {
+                hold.start();
+            }
+        }
+    }
+
+    /// Whether the server would let us break the block from here.
+    fn can_reach_to_mine(&self, position: BlockPos) -> bool {
+        /// The same leniency as in `Player.isWithinBlockInteractionRange`.
+        const LENIENCY: f64 = 1.;
+        let Ok(eye) = self.eye_position() else {
+            return false;
+        };
+        let range = self
+            .query_self::<&Attributes, _>(|attributes| {
+                attributes.block_interaction_range.calculate()
+            })
+            .unwrap_or(4.5);
+        let low = position.to_vec3_floored();
+        let nearest = Vec3::new(
+            eye.x.clamp(low.x, low.x + 1.),
+            eye.y.clamp(low.y, low.y + 1.),
+            eye.z.clamp(low.z, low.z + 1.),
+        );
+        eye.distance_squared_to(nearest) < (range + LENIENCY).powi(2)
+    }
+}
+
+/// Sneaks to stay on a ladder or vines, until it's dropped.
+struct Hold<'a> {
+    client: &'a Client,
+    is_holding: bool,
+}
+impl Hold<'_> {
+    fn start(&mut self) {
+        if !self.is_holding && !self.client.crouching() {
+            self.is_holding = true;
+            self.client.set_crouching(true);
+        }
+    }
+}
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        if self.is_holding {
+            self.client.set_crouching(false);
         }
     }
 }
