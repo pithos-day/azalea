@@ -31,6 +31,7 @@ use super::{
 use crate::{
     auto_tool::best_tool_in_hotbar_for_block,
     bot::{JumpEvent, LookAtEvent},
+    mining_aim::aim_to_mine,
     pathfinder::{player_pos_to_block_pos, start_block_pos},
 };
 
@@ -185,6 +186,12 @@ impl ExecuteCtx<'_, '_, '_, '_, '_, '_, '_, '_> {
             return false;
         }
 
+        // there might be vines or such in front of it
+        let eye = self.position.up(1.62);
+        let aim = aim_to_mine(&self.world.read().chunks, eye, block);
+        let block = aim.block;
+        let block_state = self.world.read().get_block_state(block).unwrap_or_default();
+
         let best_tool_result = best_tool_in_hotbar_for_block(block_state, &self.menu);
         trace!("best tool for {block_state:?}: {best_tool_result:?}");
 
@@ -196,7 +203,7 @@ impl ExecuteCtx<'_, '_, '_, '_, '_, '_, '_, '_> {
         self.is_currently_mining = true;
 
         self.walk(WalkDirection::None);
-        self.look_at_exact(block.center());
+        self.look_at_exact(aim.point);
         self.start_mining_events.write(StartMiningBlockEvent {
             entity: self.entity,
             position: block,

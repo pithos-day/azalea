@@ -20,6 +20,7 @@ pub mod container;
 mod entity_ref;
 pub mod events;
 mod join_opts;
+pub mod mining_aim;
 pub mod nearest_entity;
 pub mod pathfinder;
 pub mod prelude;

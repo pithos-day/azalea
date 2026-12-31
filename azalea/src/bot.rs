@@ -6,10 +6,10 @@ use azalea_core::{
     tick::GameTick,
 };
 use azalea_entity::{
-    Attributes, Jumping, LocalEntity, LookDirection, OnClimbable, Physics, Position, clamp_look_direction,
-    dimensions::EntityDimensions, metadata::Player, update_dimensions,
+    Attributes, Jumping, LocalEntity, LookDirection, OnClimbable, Physics, Position,
+    clamp_look_direction, dimensions::EntityDimensions, metadata::Player, update_dimensions,
 };
-use azalea_physics::PhysicsSystems;
+use azalea_physics::{PhysicsSystems, collision::BlockWithShape};
 use bevy_app::Update;
 use bevy_ecs::prelude::*;
 use tracing::trace;
@@ -23,6 +23,7 @@ use crate::{
         query::{With, Without},
         system::{Commands, Query},
     },
+    mining_aim::{MiningAim, aim_to_mine},
     tick_broadcast::wait_for_broadcast,
 };
 
@@ -133,12 +134,35 @@ impl Client {
     /// While hanging on a ladder or vines, the client sneaks so it doesn't
     /// slide down. If the block gets out of reach anyway, mining is aborted and
     /// the block stays.
+    ///
+    /// Vines, grass and such that are in front of the block are mined first,
+    /// see [`aim_to_mine`].
     pub async fn mine(&self, position: BlockPos) {
+        /// How many plants there could be in the way.
+        const MAX_PLANTS: usize = 8;
         let mut hold = Hold {
             client: self,
             is_holding: false,
         };
-        self.look_at(position.center());
+        for _ in 0..=MAX_PLANTS {
+            let (Ok(eye), Ok(world)) = (self.eye_position(), self.world()) else {
+                return;
+            };
+            let aim = aim_to_mine(&world.read().chunks, eye, position);
+            self.mine_at(aim, &mut hold).await;
+            let is_left = world
+                .read()
+                .get_block_state(aim.block)
+                .is_some_and(|state| !state.outline_shape(aim.block).is_empty());
+            if aim.block == position || is_left {
+                return;
+            }
+        }
+    }
+
+    async fn mine_at(&self, aim: MiningAim, hold: &mut Hold<'_>) {
+        let position = aim.block;
+        self.look_at(aim.point);
         self.wait_updates(1).await;
         self.start_mining(position);
 
@@ -150,7 +174,8 @@ impl Client {
                     .get::<Physics>(self.entity)
                     .is_some_and(|physics| physics.on_ground());
                 (
-                    // it's only queued until the tick after the event was handled
+                    // it's only queued until the tick after the event was
+                    // handled
                     ecs.get::<MiningQueued>(self.entity).is_some(),
                     ecs.get::<Mining>(self.entity).is_some(),
                     !is_on_ground
@@ -163,7 +188,8 @@ impl Client {
                 break;
             }
             if is_mining && !self.can_reach_to_mine(position) {
-                // the server would refuse it, and we'd think that it's broken until then
+                // the server would refuse it, and we'd think that it's broken
+                // until then
                 self.ecs.write().write_message(StopMiningBlockEvent {
                     entity: self.entity,
                 });
