@@ -45,7 +45,15 @@ impl Client {
             .get_block_state(block_pos)
             .unwrap_or_default();
         let best_tool_result = self.best_tool_in_hotbar_for_block(block_state)?;
-        self.set_selected_hotbar_slot(best_tool_result.index as u8);
+        let slot = best_tool_result.index as u8;
+        if self.selected_hotbar_slot()? != slot {
+            self.set_selected_hotbar_slot(slot);
+            // the server only learns about the new slot at the end of the tick.
+            // if we started mining now, a block that we can break instantly
+            // with the new tool would be broken on our side but not on the
+            // server's.
+            self.wait_ticks(1).await;
+        }
         self.mine(block_pos).await;
         Ok(())
     }
